@@ -103,9 +103,19 @@ class LibraryActivity : Activity() {
         }
     }
 
+    /** Titles already read, by file name, size and date, so each book is opened only once. */
+    private val titles = HashMap<String, String>()
+
+    private fun titleOf(f: File): String = titles.getOrPut("${f.name}|${f.length()}|${f.lastModified()}") {
+        val own = runCatching { Book.open(f.path).use { it.title.trim() } }.getOrDefault("")
+        own.ifEmpty { f.nameWithoutExtension }
+    }
+
     private fun reload() {
-        books = folder.listFiles { f -> f.name.endsWith(".epub", true) }?.sortedBy { it.name.lowercase() } ?: emptyList()
-        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, books.map { it.nameWithoutExtension })
+        val found = folder.listFiles { f -> f.name.endsWith(".epub", true) }?.map { it to titleOf(it) } ?: emptyList()
+        val sorted = found.sortedWith(compareBy(java.text.Collator.getInstance()) { it.second })
+        books = sorted.map { it.first }
+        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, sorted.map { it.second })
         empty.visibility = if (books.isEmpty()) View.VISIBLE else View.GONE
     }
 

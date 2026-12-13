@@ -107,8 +107,23 @@ public sealed class MainWindow : Window
     private void Reload()
     {
         var files = Directory.GetFiles(BooksFolder, "*.epub").OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase).ToList();
-        books.ItemsSource = files.Select(f => new BookFile(f)).ToList();
+        books.ItemsSource = files.Select(f => new BookFile(f, TitleOf(f))).OrderBy(b => b.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
         empty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // Titles already read, by file name, size and date, so each book is opened only once.
+    private readonly Dictionary<string, string> titles = new();
+
+    private string TitleOf(string path)
+    {
+        var info = new FileInfo(path);
+        var key = $"{info.Name}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
+        if (titles.TryGetValue(key, out var known)) return known;
+        var title = "";
+        try { using var b = CoreBook.Open(path); title = b.Title.Trim(); } catch { }
+        if (title.Length == 0) title = Path.GetFileNameWithoutExtension(path);
+        titles[key] = title;
+        return title;
     }
 
     private async Task ImportAsync()
@@ -329,9 +344,9 @@ public sealed class MainWindow : Window
 }
 
 /// <summary>A book in the list, shown by its file name.</summary>
-public sealed record BookFile(string Path)
+public sealed record BookFile(string Path, string Title)
 {
-    public override string ToString() => System.IO.Path.GetFileNameWithoutExtension(Path);
+    public override string ToString() => Title;
 }
 
 public sealed record Position(int Spine, double Progression);

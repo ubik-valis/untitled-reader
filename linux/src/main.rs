@@ -276,12 +276,13 @@ fn reload(shared: &Shared) {
     while let Some(row) = list.row_at_index(0) {
         list.remove(&row);
     }
-    let mut names: Vec<String> = std::fs::read_dir(books_folder())
+    let names: Vec<String> = std::fs::read_dir(books_folder())
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.to_lowercase().ends_with(".epub")).collect())
         .unwrap_or_default();
-    names.sort_by_key(|n| n.to_lowercase());
-    for name in names {
-        let title = name.trim_end_matches(".epub");
+    let mut books: Vec<(String, String)> = names.into_iter().map(|n| (title_of(&books_folder().join(&n)), n)).collect();
+    books.sort_by_key(|(title, _)| title.to_lowercase());
+    for (title, name) in books {
+        let title = title.as_str();
         let label = gtk::Label::new(Some(title));
         label.set_xalign(0.0);
         label.set_margin_top(12);
@@ -293,6 +294,24 @@ fn reload(shared: &Shared) {
         row.update_property(&[gtk::accessible::Property::Label(title)]);
         list.append(&row);
     }
+}
+
+/// The book's own title, or its file name when it has none. Titles already read are kept, by
+/// file name, size and date, so each book is opened only once.
+fn title_of(path: &Path) -> String {
+    thread_local! {
+        static TITLES: RefCell<std::collections::HashMap<String, String>> = RefCell::default();
+    }
+    let meta = std::fs::metadata(path).ok();
+    let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+    let key = format!("{}|{}|{}", path.display(), meta.map_or(0, |m| m.len()), modified);
+    if let Some(known) = TITLES.with(|t| t.borrow().get(&key).cloned()) {
+        return known;
+    }
+    let own = path.to_str().and_then(|p| Book::open_path(p, ORIGIN).ok()).map(|b| b.meta.title.trim().to_string()).unwrap_or_default();
+    let title = if own.is_empty() { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { own };
+    TITLES.with(|t| t.borrow_mut().insert(key, title.clone()));
+    title
 }
 
 fn alert(shared: &Shared, title: &str, detail: &str) {

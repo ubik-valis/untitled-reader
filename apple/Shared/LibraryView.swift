@@ -8,11 +8,14 @@ import UniformTypeIdentifiers
 final class Library {
     struct Entry: Identifiable, Hashable {
         let url: URL
+        /// The book's own title, or the file name when the book has none.
+        let title: String
         var id: String { url.lastPathComponent }
-        var name: String { url.deletingPathExtension().lastPathComponent }
     }
 
     private(set) var books: [Entry] = []
+    /// Titles already read, by file name, size and date, so each book is opened only once.
+    private var titles: [String: String] = [:]
     var error: String?
 
     static let folder: URL = {
@@ -25,10 +28,21 @@ final class Library {
     init() { reload() }
 
     func reload() {
-        let files = (try? FileManager.default.contentsOfDirectory(at: Library.folder, includingPropertiesForKeys: nil)) ?? []
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        let files = (try? FileManager.default.contentsOfDirectory(at: Library.folder, includingPropertiesForKeys: keys)) ?? []
         books = files.filter { $0.pathExtension.lowercased() == "epub" }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-            .map(Entry.init)
+            .map { Entry(url: $0, title: title(of: $0)) }
+            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
+
+    private func title(of url: URL) -> String {
+        let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        let key = "\(url.lastPathComponent)|\(v?.fileSize ?? 0)|\(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
+        if let known = titles[key] { return known }
+        let own = (try? CoreBook(path: url.path))?.info.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let title = own.isEmpty ? url.deletingPathExtension().lastPathComponent : own
+        titles[key] = title
+        return title
     }
 
     /// Copy a picked file in. The copy is made next to its destination and moved into place, so
@@ -68,7 +82,7 @@ struct LibraryView: View {
                 Button {
                     openBook(entry)
                 } label: {
-                    Label(entry.name, systemImage: "book.closed")
+                    Label(entry.title, systemImage: "book.closed")
                 }
             }
             .overlay {
