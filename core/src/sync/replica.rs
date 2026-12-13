@@ -318,7 +318,7 @@ impl Replica {
                     // Otherwise count on from this device's highest number.
                     let dir = format!("{DEVICES}/{}", self.device);
                     if let Ok(names) = store.list(&dir) {
-                        let top = names.iter().filter_map(|n| n.split('-').next()?.parse::<u64>().ok()).max().unwrap_or(0);
+                        let top = names.iter().filter(|n| is_segment_name(n)).filter_map(|n| n.split('-').next()?.parse::<u64>().ok()).max().unwrap_or(0);
                         self.seq = self.seq.max(top + 1);
                     }
                     continue;
@@ -469,6 +469,14 @@ fn order(c: &Change) -> (&Hlc, Option<&str>) {
     (&c.hlc, c.value.as_deref())
 }
 
-fn is_segment_name(n: &str) -> bool {
-    n.ends_with(".seg") && !n.starts_with('.') && n.len() < 80 && n.bytes().all(|b| b.is_ascii_digit() || b == b'-' || b == b'.' || b.is_ascii_lowercase())
+/// Only names this app writes: `00000012-0123456789abcdef.seg`. Everything else in a device's
+/// folder (conflict copies made by cloud clients, their own files, half-downloaded files) is
+/// ignored and never deleted.
+pub(crate) fn is_segment_name(n: &str) -> bool {
+    let b = n.as_bytes();
+    b.len() == 29
+        && b[..8].iter().all(u8::is_ascii_digit)
+        && b[8] == b'-'
+        && b[9..25].iter().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(c))
+        && &b[25..] == b".seg"
 }

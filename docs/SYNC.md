@@ -193,3 +193,25 @@ sync**.
 - Use the system's client.
 - 30-second timeout, no cookies, no redirects to another host.
 - `User-Agent: UntitledReader/<version>`, and nothing personal.
+
+## Providers
+
+Every cloud is reached in one of two ways: a folder its desktop client keeps in sync (FolderStore), or WebDAV.
+
+| Provider | iPhone, iPad | Android | Mac | Windows | Linux |
+|---|---|---|---|---|---|
+| iCloud Drive | folder | — | folder, found automatically | folder, found automatically | — |
+| OneDrive, Google Drive, Dropbox, Box | — (needs the provider's sign-in, owner decision) | — (same) | folder, found automatically | folder, found automatically | Dropbox folder, found automatically |
+| Nextcloud, ownCloud, MagentaCLOUD, HiDrive, GMX, WEB.DE, pCloud, Koofr, Hetzner, Yandex, Seafile, NAS | WebDAV preset | WebDAV preset (or the Nextcloud folder) | WebDAV preset or folder | WebDAV preset or folder | WebDAV preset or folder |
+| Syncthing | — | folder (system picker) | folder, found automatically | folder, found automatically | folder, found automatically |
+
+- **Presets** (`setup::PRESETS`, `rc_sync_presets_json`, `rc_sync_preset_address`) turn a user name into the WebDAV address. The person types only a user name and an app password. Sync always uses a `Reader` folder.
+- **Finding folders** (`setup::find_folders`, `rc_sync_find_folders`) reads only:
+  - Windows: the OneDrive variables, Dropbox's `info.json`, Nextcloud's `nextcloud.cfg` and Syncthing's `config.xml`;
+  - Mac: the cloud folders in `~/Library/CloudStorage`;
+  - Linux: the same Dropbox, Nextcloud and Syncthing files.
+
+  It only offers folders that exist, and it sends nothing anywhere.
+- **The connection test** (`setup::check_store`, `rc_sync_check_folder`, `rc_sync_check_webdav`) runs before a place is saved. It writes one test file in this device's own folder, then reads it, lists it and deletes it. It explains problems in plain words, and it reports servers that replace files (nginx, rclone). Those are safe, because file names never repeat.
+- **Only our own names are read:** `00000012-0123456789abcdef.seg`. Conflict copies from OneDrive, Dropbox, iCloud, Google Drive, Nextcloud and Syncthing, the clients' own files, and half-downloaded files are ignored and never deleted.
+- The scenarios and their end-to-end tests are in `docs/SYNC-SCENARIOS.md` and `core/tests/cloud_providers.rs`.

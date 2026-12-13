@@ -363,3 +363,34 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncRunWebDav(
     });
     unsafe { new_string(env, &json) }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncPresetsJson(env: *mut JNIEnv, _: jclass) -> jstring {
+    guard(ptr::null_mut(), || unsafe { new_string(env, &crate::sync::setup::presets_json()) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncPresetAddress(env: *mut JNIEnv, _: jclass, id: jstring, server: jstring, user: jstring) -> jstring {
+    guard(ptr::null_mut(), || {
+        let get = |s| unsafe { get_string(env, s) }.unwrap_or_default();
+        let json = crate::ffi_sync::preset_address(&get(id), &get(server), &get(user));
+        unsafe { new_string(env, &json) }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncCheckWebDav(env: *mut JNIEnv, _: jclass, handle: jlong, url: jstring, user: jstring, password: jstring, bridge: jobject) -> jstring {
+    let json = guard(r#"{"ok":false,"message":"internal error"}"#.to_string(), || {
+        let (Some(s), Some(url)) = (unsafe { session(handle) }, unsafe { get_string(env, url) }) else {
+            return r#"{"ok":false,"message":"missing arguments"}"#.to_string();
+        };
+        let user = unsafe { get_string(env, user) }.unwrap_or_default();
+        let password = unsafe { get_string(env, password) }.unwrap_or_default();
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+        match WebDavStore::new(&url, &user, &password, JniHttp { env, bridge }) {
+            Ok(store) => crate::sync::setup::check_store(&store, &s.device(), nonce).json(),
+            Err(e) => crate::ffi_sync::address_message(e),
+        }
+    });
+    unsafe { new_string(env, &json) }
+}

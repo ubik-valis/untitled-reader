@@ -129,7 +129,12 @@ impl<H: Http> WebDavStore<H> {
 }
 
 fn unexpected(method: &str, status: u16) -> StoreError {
-    StoreError::Io(format!("{method} answered HTTP {status}"))
+    StoreError::Io(match status {
+        429 | 503 => "The server is busy. Sync will try again later.".to_string(),
+        507 => "The server is full. Free some space, then sync again.".to_string(),
+        500..=599 => format!("The server had a problem (HTTP {status}). Sync will try again later."),
+        _ => format!("{method} answered HTTP {status}"),
+    })
 }
 
 impl<H: Http> Store for WebDavStore<H> {

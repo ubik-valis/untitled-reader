@@ -11,6 +11,7 @@ use std::ptr;
 
 use crate::sync::folder::FolderStore;
 use crate::sync::session::{self, Outcome, Session};
+use crate::sync::setup;
 use crate::sync::webdav::{Http, Request, Response, UrlError, WebDavStore};
 
 unsafe fn str_in<'a>(s: *const c_char) -> Option<&'a str> {
@@ -162,6 +163,63 @@ pub unsafe extern "C" fn rc_sync_run_webdav(sync: *const Session, url: *const c_
         let password = unsafe { str_in(password) }.unwrap_or("");
         match WebDavStore::new(url, user, password, CHttp { send, ctx }) {
             Ok(store) => string_out(s.run(&store, now_ms).json()),
+            Err(e) => string_out(address_message(e)),
+        }
+    })
+}
+
+fn nonce() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(0);
+    t ^ (std::process::id() as u64).rotate_left(32)
+}
+
+/// The providers people can pick for WebDAV, as JSON (see `setup::presets_json`).
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_sync_presets_json() -> *mut c_char {
+    guard(ptr::null_mut(), || string_out(setup::presets_json()))
+}
+
+/// The WebDAV address for a preset and what the person typed:
+/// `{"ok":true,"address":"https://…"}` or `{"ok":false,"message":"…"}`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_preset_address(id: *const c_char, server: *const c_char, user: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || string_out(preset_address(unsafe { str_in(id) }.unwrap_or(""), unsafe { str_in(server) }.unwrap_or(""), unsafe { str_in(user) }.unwrap_or(""))))
+}
+
+pub(crate) fn preset_address(id: &str, server: &str, user: &str) -> String {
+    match setup::preset(id).ok_or("Unknown provider").and_then(|p| p.address_for(server, user)) {
+        Ok(a) => format!("{{\"ok\":true,\"address\":{}}}", crate::json::quote(&a)),
+        Err(m) => format!("{{\"ok\":false,\"message\":{}}}", crate::json::quote(m)),
+    }
+}
+
+/// Cloud folders found on this computer (OneDrive, Dropbox, iCloud, …), as JSON:
+/// `[{"provider":"onedrive","name":"OneDrive","root":"C:\\Users\\…","path":"…\\Reader"}]`.
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_sync_find_folders() -> *mut c_char {
+    guard(ptr::null_mut(), || string_out(setup::found_json(&setup::find_folders_here())))
+}
+
+/// Tests a folder before it is saved: `{"ok":true,"createOnly":true}` or
+/// `{"ok":false,"message":"…"}`. Writes and removes one test file in this device's own folder.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_check_folder(sync: *const Session, folder: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let (Some(s), Some(folder)) = (unsafe { sync.as_ref() }, unsafe { str_in(folder) }) else { return ptr::null_mut() };
+        string_out(setup::check_store(&FolderStore::new(folder), &s.device(), nonce()).json())
+    })
+}
+
+/// Tests a WebDAV place before it is saved (same answer as `rc_sync_check_folder`; an address
+/// that isn't allowed answers with `"error":"address"`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_check_webdav(sync: *const Session, url: *const c_char, user: *const c_char, password: *const c_char, send: Option<RcHttpSend>, ctx: *mut c_void) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let (Some(s), Some(url), Some(send)) = (unsafe { sync.as_ref() }, unsafe { str_in(url) }, send) else { return ptr::null_mut() };
+        let user = unsafe { str_in(user) }.unwrap_or("");
+        let password = unsafe { str_in(password) }.unwrap_or("");
+        match WebDavStore::new(url, user, password, CHttp { send, ctx }) {
+            Ok(store) => string_out(setup::check_store(&store, &s.device(), nonce()).json()),
             Err(e) => string_out(address_message(e)),
         }
     })

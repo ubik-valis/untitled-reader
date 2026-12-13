@@ -88,6 +88,22 @@ void rc_http_respond(RcHttpResponse *response, uint16_t status, const uint8_t *b
 char *rc_sync_run_webdav(const RcSync *sync, const char *url, const char *user, const char *password,
                          uint64_t now_ms, RcHttpSend send, void *ctx);
 
+/// The providers people can pick for WebDAV, as JSON:
+/// [{"id","name","needsServer","userLabel","help","documented"}].
+char *rc_sync_presets_json(void);
+
+/// The WebDAV address for a preset: {"ok":true,"address":"…"} or {"ok":false,"message":"…"}.
+char *rc_sync_preset_address(const char *id, const char *server, const char *user);
+
+/// Cloud folders found on this computer: [{"provider","name","root","path"}]; "path" is the
+/// "Reader" folder inside "root" that sync would use.
+char *rc_sync_find_folders(void);
+
+/// Tests a place before it is saved: {"ok":true,"createOnly":bool} or {"ok":false,"message":"…"}.
+/// Writes and removes one test file in this device's own folder. Blocks; call off the main thread.
+char *rc_sync_check_folder(const RcSync *sync, const char *folder);
+char *rc_sync_check_webdav(const RcSync *sync, const char *url, const char *user, const char *password, RcHttpSend send, void *ctx);
+
 void rc_bytes_free(RcBytes bytes);
 void rc_string_free(char *s);
 
