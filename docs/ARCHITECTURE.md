@@ -81,3 +81,10 @@ On an Apple silicon Mac, with the 300,000-word sample book (release build):
 
 Sync through the reader's own cloud storage (no server of ours), highlights and notes, a real
 library with covers, and store releases with signing.
+
+**Sync plan (decided 2026-12-13):** the first version syncs through **any folder the user's
+own cloud already keeps in sync** (iCloud Drive, OneDrive, Dropbox or Nextcloud desktop
+folders, Syncthing), **iCloud Drive** on Apple devices, and **WebDAV** (Nextcloud and other
+servers) on every platform. Each device writes only its own append-only files, so no cloud
+ever has to resolve a conflict. Built-in logins for Dropbox, OneDrive or Google Drive may
+follow later.
