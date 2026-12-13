@@ -42,4 +42,4 @@ jobs:
           WEBDAV_USER: reader
       - name: What the devices left on the server
         if: always()
-        run: docker exec -u www-data nextcloud find /var/www/html/data/reader/files -type f | sort | head -50
+        run: docker exec -u www-data nextcloud find /var/www/html/data/reader/files -name "*.seg" | sort
