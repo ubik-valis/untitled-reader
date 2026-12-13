@@ -39,8 +39,15 @@
   // Web views leave the root's end padding out of the scroll width, so the last page could
   // not scroll fully into view. A 1-pixel marker at the far edge of the last page fixes that.
   var marker = null;
+
+  // The screen's width. Not innerWidth: Android's WebView widens its layout viewport to cover
+  // content beyond the screen (all the pages), and innerWidth follows it.
+  function viewWidth() {
+    return root.clientWidth || window.innerWidth || 1;
+  }
+
   function measure() {
-    width = window.innerWidth || root.clientWidth || 1;
+    width = viewWidth();
     rtl = getComputedStyle(root).direction === 'rtl';
     if (marker) marker.style.display = 'none';
     var sw = root.scrollWidth;
@@ -74,7 +81,7 @@
 
   function pageOf(el) {
     var r = el.getBoundingClientRect();
-    var x = rtl ? (window.innerWidth - r.right) - window.scrollX : r.left + window.scrollX;
+    var x = rtl ? (viewWidth() - r.right) - window.scrollX : r.left + window.scrollX;
     return Math.floor(Math.abs(x) / width);
   }
 
@@ -151,7 +158,7 @@
     if (performance.now() - swipedAt < 500) return;
     var sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
-    var x = e.clientX / window.innerWidth;
+    var x = e.clientX / viewWidth();
     var forward = rtl ? x < 0.3 : x > 0.7;
     var back = rtl ? x > 0.7 : x < 0.3;
     if (forward) next();
