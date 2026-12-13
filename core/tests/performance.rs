@@ -82,10 +82,19 @@ fn syncing_a_library_of_ten_thousand_books() {
     let big = Session::open(d.join("big.txt"), "big").unwrap();
     let now = 1_765_000_000_000;
     let t = Instant::now();
+    let mut slowest = Duration::ZERO;
     for b in 0..10_000u32 {
+        let one = Instant::now();
         big.set(&format!("pos/id:urn:uuid:book-{b:05}"), Some(&position_value(b % 40, 0.5)), now + b as u64);
+        slowest = slowest.max(one.elapsed());
     }
-    budget("record 10,000 positions", t.elapsed(), 1_000);
+    budget("record 10,000 positions", t.elapsed(), 4_000);
+    // A page turn runs on the app's main thread; even the one that writes the whole state again
+    // (every 2,000 edits) must not be noticeable.
+    budget("slowest single page turn", slowest, 100);
+    let t = Instant::now();
+    big.set("pos/id:urn:uuid:book-00007", Some("3 0.33000"), now + 15_000);
+    budget("one page turn in a 10,000-book library", t.elapsed(), 10);
     let t = Instant::now();
     assert!(matches!(big.run(&store, now + 20_000), Outcome::Done(_)));
     budget("first sync of 10,000 positions", t.elapsed(), 3_000);

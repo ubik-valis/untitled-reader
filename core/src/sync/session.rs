@@ -72,6 +72,22 @@ const JOURNAL_LIMIT: usize = 2_000;
 struct Journal {
     path: PathBuf,
     lines: usize,
+    /// Kept open between page turns; opened again after the journal starts over.
+    file: Option<std::fs::File>,
+}
+
+impl Journal {
+    fn append(&mut self, line: &str) -> std::io::Result<()> {
+        use std::io::Write;
+        if self.file.is_none() {
+            self.file = Some(std::fs::OpenOptions::new().append(true).open(&self.path)?);
+        }
+        let r = self.file.as_mut().expect("opened above").write_all(line.as_bytes());
+        if r.is_err() {
+            self.file = None;
+        }
+        r
+    }
 }
 
 pub struct Session {
@@ -139,7 +155,7 @@ impl Session {
             path,
             replica: Mutex::new(replica),
             queue: Mutex::new(replay),
-            journal: Mutex::new(Journal { path: journal_path, lines: 0 }),
+            journal: Mutex::new(Journal { path: journal_path, lines: 0, file: None }),
         };
         // Apply what the journal kept and start a clean state file and journal from there.
         {
@@ -174,7 +190,7 @@ impl Session {
     fn edit(&self, e: Edit) {
         let mut j = self.journal.lock().unwrap_or_else(|e| e.into_inner());
         // Kept on disk at once (one appended line), so a crash or a killed app loses nothing.
-        let kept = append(&j.path, &e.line()).is_ok();
+        let kept = j.append(&e.line()).is_ok();
         j.lines += 1;
         self.queue.lock().unwrap_or_else(|e| e.into_inner()).push(e);
         // If no sync is running, apply now; otherwise the sync applies it when done.
@@ -264,6 +280,7 @@ impl Session {
     /// locked and every queued edit applied.
     fn save_all(&self, r: &Replica, j: &mut Journal) -> std::io::Result<()> {
         let text = r.save();
+        j.file = None; // the journal file is replaced below
         write_atomically(&self.path, text.as_bytes())?;
         write_atomically(&j.path, format!("UR-JOURNAL 1\t{:016x}\n", fnv1a(text.as_bytes())).as_bytes())?;
         j.lines = 0;
@@ -282,10 +299,6 @@ fn read_journal(path: &Path, state: u64) -> Vec<Edit> {
     lines.filter_map(|l| l.strip_suffix('\n')).map_while(Edit::parse).collect()
 }
 
-fn append(path: &Path, line: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    std::fs::OpenOptions::new().append(true).open(path)?.write_all(line.as_bytes())
-}
 
 fn describe(e: &StoreError) -> String {
     match e {
