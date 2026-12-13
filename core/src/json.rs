@@ -11,6 +11,13 @@
 use crate::epub::{Metadata, TocEntry};
 use std::fmt::Write;
 
+/// `s` as a JSON string, quotes included.
+pub fn quote(s: &str) -> String {
+    let mut out = String::new();
+    string(&mut out, s);
+    out
+}
+
 pub fn string(out: &mut String, s: &str) {
     out.push('"');
     for c in s.chars() {
@@ -60,6 +67,8 @@ pub fn metadata(m: &Metadata) -> String {
     }
     out.push_str("],\"language\":");
     string(&mut out, &m.language);
+    out.push_str(",\"identifier\":");
+    string(&mut out, &m.identifier);
     let _ = write!(out, ",\"rtl\":{},\"fixedLayout\":{},\"cover\":", m.rtl, m.fixed_layout);
     match &m.cover {
         Some(c) => string(&mut out, c),

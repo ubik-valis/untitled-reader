@@ -1,0 +1,168 @@
+//! The C interface for sync (see `include/reader_core.h` and `docs/SYNC.md`). Same rules as
+//! `ffi.rs`: panics are caught, strings are UTF-8, returned strings are freed with
+//! `rc_string_free`. A sync handle may be used from several threads; `rc_sync_run_*` blocks and
+//! belongs on a background thread.
+
+#![allow(clippy::missing_safety_doc)]
+
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr;
+
+use crate::sync::folder::FolderStore;
+use crate::sync::session::{self, Outcome, Session};
+use crate::sync::webdav::{Http, Request, Response, UrlError, WebDavStore};
+
+unsafe fn str_in<'a>(s: *const c_char) -> Option<&'a str> {
+    if s.is_null() { None } else { unsafe { CStr::from_ptr(s) }.to_str().ok() }
+}
+
+fn string_out(s: String) -> *mut c_char {
+    CString::new(s.replace('\0', " ")).map(CString::into_raw).unwrap_or(ptr::null_mut())
+}
+
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+fn failed(message: &str) -> *mut c_char {
+    string_out(Outcome::Failed(message.to_string()).json())
+}
+
+/// Opens the sync state kept in the file at `state_path` (in the app's own storage), or starts
+/// it for `device` (a random lowercase UUID the app made once). Null on failure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_open(state_path: *const c_char, device: *const c_char) -> *mut Session {
+    guard(ptr::null_mut(), || {
+        let (Some(path), Some(device)) = (unsafe { str_in(state_path) }, unsafe { str_in(device) }) else { return ptr::null_mut() };
+        Session::open(path, device).map_or(ptr::null_mut(), |s| Box::into_raw(Box::new(s)))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_free(sync: *mut Session) {
+    if !sync.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(sync) })));
+    }
+}
+
+/// Set a value, or delete it when `value` is null. `time_ms`: when the user made the change.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_set(sync: *const Session, key: *const c_char, value: *const c_char, time_ms: u64) {
+    guard((), || {
+        if let (Some(s), Some(k)) = (unsafe { sync.as_ref() }, unsafe { str_in(key) }) {
+            s.set(k, unsafe { str_in(value) }, time_ms);
+        }
+    })
+}
+
+/// Bring in a value the app had before sync was on; it never replaces a newer value from
+/// another device. `time_ms`: when it was made, 0 if unknown.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_import(sync: *const Session, key: *const c_char, value: *const c_char, time_ms: u64) {
+    guard((), || {
+        if let (Some(s), Some(k), Some(v)) = (unsafe { sync.as_ref() }, unsafe { str_in(key) }, unsafe { str_in(value) }) {
+            s.set_if_absent(k, v, time_ms);
+        }
+    })
+}
+
+/// The value, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_get(sync: *const Session, key: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || match (unsafe { sync.as_ref() }, unsafe { str_in(key) }) {
+        (Some(s), Some(k)) => s.get(k).map_or(ptr::null_mut(), string_out),
+        _ => ptr::null_mut(),
+    })
+}
+
+/// After `"error":"libraryChanged"`, when the user chooses to sync with the folder as it is.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_join_library(sync: *const Session) {
+    guard((), || {
+        if let Some(s) = unsafe { sync.as_ref() } {
+            s.join_library();
+        }
+    })
+}
+
+/// The key for a book's position (`pos/id:…` or `pos/file:…`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_book_key(identifier: *const c_char, file_name: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || string_out(session::book_key(unsafe { str_in(identifier) }.unwrap_or(""), unsafe { str_in(file_name) }.unwrap_or(""))))
+}
+
+/// Sync through a folder on this computer. Returns the outcome as JSON (see `Outcome::json`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_run_folder(sync: *const Session, folder: *const c_char, now_ms: u64) -> *mut c_char {
+    guard(failed("internal error"), || {
+        let (Some(s), Some(folder)) = (unsafe { sync.as_ref() }, unsafe { str_in(folder) }) else { return failed("no folder") };
+        string_out(s.run(&FolderStore::new(folder), now_ms).json())
+    })
+}
+
+/// Where the platform puts its answer to one request.
+pub struct RcHttpResponse {
+    status: u16,
+    body: Vec<u8>,
+    answered: bool,
+}
+
+/// Sends one request and calls `rc_http_respond` with the answer, all before returning.
+/// `headers` are `Name: value` lines. Returns 0 if answered, anything else if the server
+/// couldn't be reached.
+pub type RcHttpSend = unsafe extern "C" fn(ctx: *mut c_void, method: *const c_char, url: *const c_char, headers: *const c_char, body: *const u8, body_len: usize, response: *mut RcHttpResponse) -> i32;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_http_respond(response: *mut RcHttpResponse, status: u16, body: *const u8, body_len: usize) {
+    guard((), || {
+        if let Some(r) = unsafe { response.as_mut() } {
+            r.status = status;
+            r.body = if body.is_null() || body_len == 0 { Vec::new() } else { unsafe { std::slice::from_raw_parts(body, body_len) }.to_vec() };
+            r.answered = true;
+        }
+    })
+}
+
+struct CHttp {
+    send: RcHttpSend,
+    ctx: *mut c_void,
+}
+
+impl Http for CHttp {
+    fn send(&self, r: &Request) -> Result<Response, String> {
+        let method = CString::new(r.method).map_err(|e| e.to_string())?;
+        let url = CString::new(r.url.as_str()).map_err(|e| e.to_string())?;
+        let headers: String = r.headers.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
+        let headers = CString::new(headers).map_err(|e| e.to_string())?;
+        let mut resp = RcHttpResponse { status: 0, body: Vec::new(), answered: false };
+        let rc = unsafe { (self.send)(self.ctx, method.as_ptr(), url.as_ptr(), headers.as_ptr(), r.body.as_ptr(), r.body.len(), &mut resp) };
+        if rc != 0 || !resp.answered {
+            return Err("The server can't be reached".into());
+        }
+        Ok(Response { status: resp.status, body: resp.body })
+    }
+}
+
+pub(crate) fn address_message(e: UrlError) -> String {
+    let m = match e {
+        UrlError::NotHttps => "Use an address that starts with https://",
+        UrlError::Unsupported => "Leave the user name, password, ? and # out of the address",
+    };
+    format!("{{\"ok\":false,\"error\":\"address\",\"message\":\"{m}\"}}")
+}
+
+/// Sync with a WebDAV server; `send` performs each request with the platform's HTTP stack,
+/// on the calling thread. Returns the outcome as JSON.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_run_webdav(sync: *const Session, url: *const c_char, user: *const c_char, password: *const c_char, now_ms: u64, send: Option<RcHttpSend>, ctx: *mut c_void) -> *mut c_char {
+    guard(failed("internal error"), || {
+        let (Some(s), Some(url), Some(send)) = (unsafe { sync.as_ref() }, unsafe { str_in(url) }, send) else { return failed("missing arguments") };
+        let user = unsafe { str_in(user) }.unwrap_or("");
+        let password = unsafe { str_in(password) }.unwrap_or("");
+        match WebDavStore::new(url, user, password, CHttp { send, ctx }) {
+            Ok(store) => string_out(s.run(&store, now_ms).json()),
+            Err(e) => string_out(address_message(e)),
+        }
+    })
+}

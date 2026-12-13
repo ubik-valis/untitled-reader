@@ -190,7 +190,10 @@ fn run(seed: u64, bugs: Bugs) -> Result<(), String> {
         match rng.below(100) {
             0..=44 => {
                 let key = KEYS[rng.below(KEYS.len() as u64) as usize];
-                if rng.chance(10) {
+                if rng.chance(5) {
+                    // A value from before sync was on, with an old or unknown time.
+                    d.replica.import(key, &format!("old{step}-d{i}"), rng.below(2) * t / 2);
+                } else if rng.chance(10) {
                     d.replica.delete(key, t);
                 } else {
                     d.replica.set(key, &format!("v{step}-d{i}"), t);
@@ -199,7 +202,13 @@ fn run(seed: u64, bugs: Bugs) -> Result<(), String> {
             }
             45..=79 => {
                 if d.replica.sync(&view(i), t).is_ok() {
-                    d.saved = d.replica.save();
+                    if rng.chance(15) {
+                        // Killed right after syncing, before keeping the result.
+                        d.replica = Replica::load(&d.saved).ok_or("saved state didn't load")?;
+                        d.replica.bugs = bugs;
+                    } else {
+                        d.saved = d.replica.save();
+                    }
                 }
             }
             80..=89 => {
@@ -294,7 +303,7 @@ fn the_simulator_catches_planted_mistakes() {
         ("tidy up without reading own unread files", Bugs { compact_without_reading_own_files: true, ..Bugs::default() }),
     ];
     for (name, bugs) in planted {
-        let caught = (0..5_000).find(|&seed| run(seed, bugs).is_err());
+        let caught = (0..3_000).find(|&seed| run(seed, bugs).is_err());
         assert!(caught.is_some(), "the simulator didn't notice: {name}");
         eprintln!("{name}: caught by seed {}", caught.unwrap());
     }

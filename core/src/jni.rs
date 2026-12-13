@@ -193,3 +193,168 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_statusJson(
 pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_themesJson(env: *mut JNIEnv, _: jclass) -> jstring {
     guard(ptr::null_mut(), || unsafe { new_string(env, &crate::style::themes_json()) })
 }
+
+// ---- Sync (see ffi_sync.rs and docs/SYNC.md) ----
+
+use crate::sync::session::{self, Session};
+use crate::sync::webdav::{Http, Request, Response, WebDavStore};
+use jni_sys::{jobject, jvalue};
+
+unsafe fn session<'a>(handle: jlong) -> Option<&'a Session> {
+    unsafe { (handle as usize as *const Session).as_ref() }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncOpen(env: *mut JNIEnv, _: jclass, path: jstring, device: jstring) -> jlong {
+    guard(0, || {
+        let (Some(path), Some(device)) = (unsafe { get_string(env, path) }, unsafe { get_string(env, device) }) else { return 0 };
+        match Session::open(path, &device) {
+            Ok(s) => Box::into_raw(Box::new(s)) as usize as jlong,
+            Err(e) => {
+                set_error(e);
+                0
+            }
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncFree(_: *mut JNIEnv, _: jclass, handle: jlong) {
+    if handle != 0 {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(handle as usize as *mut Session) })));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncSet(env: *mut JNIEnv, _: jclass, handle: jlong, key: jstring, value: jstring, time: jlong) {
+    guard((), || {
+        if let (Some(s), Some(k)) = (unsafe { session(handle) }, unsafe { get_string(env, key) }) {
+            s.set(&k, unsafe { get_string(env, value) }.as_deref(), time.max(0) as u64);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncImport(env: *mut JNIEnv, _: jclass, handle: jlong, key: jstring, value: jstring, time: jlong) {
+    guard((), || {
+        if let (Some(s), Some(k), Some(v)) = (unsafe { session(handle) }, unsafe { get_string(env, key) }, unsafe { get_string(env, value) }) {
+            s.set_if_absent(&k, &v, time.max(0) as u64);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncGet(env: *mut JNIEnv, _: jclass, handle: jlong, key: jstring) -> jstring {
+    guard(ptr::null_mut(), || match (unsafe { session(handle) }, unsafe { get_string(env, key) }) {
+        (Some(s), Some(k)) => s.get(&k).map_or(ptr::null_mut(), |v| unsafe { new_string(env, &v) }),
+        _ => ptr::null_mut(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncJoinLibrary(_: *mut JNIEnv, _: jclass, handle: jlong) {
+    guard((), || {
+        if let Some(s) = unsafe { session(handle) } {
+            s.join_library();
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncBookKey(env: *mut JNIEnv, _: jclass, identifier: jstring, file: jstring) -> jstring {
+    guard(ptr::null_mut(), || {
+        let key = session::book_key(&unsafe { get_string(env, identifier) }.unwrap_or_default(), &unsafe { get_string(env, file) }.unwrap_or_default());
+        unsafe { new_string(env, &key) }
+    })
+}
+
+/// Sends requests through the app's `HttpBridge` (Kotlin), on the calling thread.
+struct JniHttp {
+    env: *mut JNIEnv,
+    bridge: jobject,
+}
+
+impl JniHttp {
+    unsafe fn call(&self, r: &Request) -> Option<Response> {
+        let env = self.env;
+        unsafe {
+            let f = &**env;
+            let class = (f.GetObjectClass?)(env, self.bridge);
+            let method = (f.GetMethodID?)(env, class, c"send".as_ptr(), c"(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;[B)Lcom/ubik/reader/core/HttpResult;".as_ptr());
+            (f.DeleteLocalRef?)(env, class);
+            if method.is_null() {
+                (f.ExceptionClear?)(env);
+                return None;
+            }
+            let headers: String = r.headers.iter().map(|(k, v)| format!("{k}: {v}\n")).collect();
+            let m = new_string(env, r.method);
+            let u = new_string(env, &r.url);
+            let h = new_string(env, &headers);
+            let body = (f.NewByteArray?)(env, r.body.len() as jsize);
+            (f.SetByteArrayRegion?)(env, body, 0, r.body.len() as jsize, r.body.as_ptr() as *const i8);
+            let args = [jvalue { l: m }, jvalue { l: u }, jvalue { l: h }, jvalue { l: body }];
+            let result = (f.CallObjectMethodA?)(env, self.bridge, method, args.as_ptr());
+            for o in [m, u, h, body] {
+                (f.DeleteLocalRef?)(env, o);
+            }
+            if (f.ExceptionCheck?)(env) != 0 {
+                (f.ExceptionClear?)(env);
+                return None;
+            }
+            if result.is_null() {
+                return None;
+            }
+            let rc = (f.GetObjectClass?)(env, result);
+            let status_id = (f.GetFieldID?)(env, rc, c"status".as_ptr(), c"I".as_ptr());
+            let body_id = (f.GetFieldID?)(env, rc, c"body".as_ptr(), c"[B".as_ptr());
+            (f.DeleteLocalRef?)(env, rc);
+            if status_id.is_null() || body_id.is_null() {
+                (f.ExceptionClear?)(env);
+                (f.DeleteLocalRef?)(env, result);
+                return None;
+            }
+            let status = (f.GetIntField?)(env, result, status_id);
+            let arr = (f.GetObjectField?)(env, result, body_id) as jbyteArray;
+            let mut out = Vec::new();
+            if !arr.is_null() {
+                let len = (f.GetArrayLength?)(env, arr);
+                out = vec![0u8; len as usize];
+                (f.GetByteArrayRegion?)(env, arr, 0, len, out.as_mut_ptr() as *mut i8);
+                (f.DeleteLocalRef?)(env, arr);
+            }
+            (f.DeleteLocalRef?)(env, result);
+            Some(Response { status: status.clamp(0, 999) as u16, body: out })
+        }
+    }
+}
+
+impl Http for JniHttp {
+    fn send(&self, r: &Request) -> Result<Response, String> {
+        unsafe { self.call(r) }.ok_or_else(|| "The server can't be reached".to_string())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncRunWebDav(
+    env: *mut JNIEnv,
+    _: jclass,
+    handle: jlong,
+    url: jstring,
+    user: jstring,
+    password: jstring,
+    now: jlong,
+    bridge: jobject,
+) -> jstring {
+    let json = guard(r#"{"ok":false,"error":"storage","message":"internal error"}"#.to_string(), || {
+        let (Some(s), Some(url)) = (unsafe { session(handle) }, unsafe { get_string(env, url) }) else {
+            return r#"{"ok":false,"error":"storage","message":"missing arguments"}"#.to_string();
+        };
+        let user = unsafe { get_string(env, user) }.unwrap_or_default();
+        let password = unsafe { get_string(env, password) }.unwrap_or_default();
+        match WebDavStore::new(&url, &user, &password, JniHttp { env, bridge }) {
+            Ok(store) => s.run(&store, now.max(0) as u64).json(),
+            Err(e) => crate::ffi_sync::address_message(e),
+        }
+    });
+    unsafe { new_string(env, &json) }
+}

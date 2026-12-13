@@ -25,6 +25,7 @@ pub mod folder;
 pub mod hlc;
 mod replica;
 pub mod segment;
+pub mod session;
 pub mod store;
 pub mod webdav;
 #[cfg(test)]

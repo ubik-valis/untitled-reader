@@ -41,6 +41,9 @@ pub struct Metadata {
     pub authors: Vec<String>,
     /// BCP 47, e.g. `en` or `de-DE`; empty when the book doesn't say.
     pub language: String,
+    /// The book's own identifier (ISBN, UUID, …) from the package; empty when it has none.
+    /// Used to recognise the same book on another device.
+    pub identifier: String,
     /// `true` when pages run right to left (spine `page-progression-direction="rtl"`).
     pub rtl: bool,
     /// Fixed-layout books (`rendition:layout pre-paginated`) are shown page by page.
@@ -151,6 +154,12 @@ impl Book {
                     }
                 }
                 (Some(DC_NS), "language") if meta.language.is_empty() => meta.language = text_of(n),
+                (Some(DC_NS), "identifier") => {
+                    let main = root.attribute("unique-identifier").is_some_and(|u| n.attribute("id") == Some(u));
+                    if main || meta.identifier.is_empty() {
+                        meta.identifier = text_of(n);
+                    }
+                }
                 (Some(OPF_NS), "meta") => {
                     if n.attribute("property") == Some("rendition:layout") && text_of(n) == "pre-paginated" {
                         meta.fixed_layout = true;

@@ -10,6 +10,7 @@
 mod archive;
 mod epub;
 pub mod ffi;
+pub mod ffi_sync;
 #[cfg(feature = "jni")]
 mod jni;
 pub mod json;

@@ -15,6 +15,8 @@ struct Entry {
     change: Change,
     /// Made here and not yet written to the store.
     pending: bool,
+    /// Brought in by [`Replica::import`]: loses to any newer change, even while unsent.
+    imported: bool,
 }
 
 /// What a sync did.
@@ -28,6 +30,8 @@ pub struct Report {
     pub waiting: usize,
     /// Another device uses a newer app version; its files are skipped until this app updates.
     pub newer_app: bool,
+    /// Devices that have written to the store, this one included.
+    pub devices: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +81,8 @@ pub struct Replica {
     seen: BTreeSet<String>,
     /// This device has a file in the store.
     joined: bool,
+    /// The last listing showed this device's folder (for counting devices).
+    listed_self: bool,
     #[cfg(test)]
     pub(crate) bugs: Bugs,
 }
@@ -92,6 +98,7 @@ impl Replica {
             seq: 1,
             seen: BTreeSet::new(),
             joined: false,
+            listed_self: false,
             #[cfg(test)]
             bugs: Bugs::default(),
         })
@@ -99,6 +106,11 @@ impl Replica {
 
     pub fn device(&self) -> &str {
         &self.device
+    }
+
+    /// True if the key has a value or was deleted.
+    pub fn has_key(&self, key: &str) -> bool {
+        self.entries.contains_key(key)
     }
 
     pub fn get(&self, key: &str) -> Option<&str> {
@@ -132,7 +144,19 @@ impl Replica {
         }
         let base = self.entries.get(key).map(|e| e.change.hlc.clone());
         let hlc = self.clock.tick(now);
-        self.entries.insert(key.to_string(), Entry { change: Change { hlc, base, key: key.to_string(), value }, pending: true });
+        self.entries.insert(key.to_string(), Entry { change: Change { hlc, base, key: key.to_string(), value }, pending: true, imported: false });
+        true
+    }
+
+    /// Bring in a value the app had before sync was on, if no device has one for this key.
+    /// It keeps `time` (when it was really made; 0 if unknown), so any newer change from another
+    /// device wins, unlike a normal edit.
+    pub fn import(&mut self, key: &str, value: &str, time: u64) -> bool {
+        if self.entries.contains_key(key) || !segment::valid_change(key, Some(value)) {
+            return false;
+        }
+        let hlc = Hlc { wall: time, counter: 0, device: self.device.clone() };
+        self.entries.insert(key.to_string(), Entry { change: Change { hlc, base: None, key: key.to_string(), value: Some(value.to_string()) }, pending: true, imported: true });
         true
     }
 
@@ -140,8 +164,13 @@ impl Replica {
     pub fn sync(&mut self, store: &dyn Store, now: u64) -> Result<Report, SyncError> {
         self.check_library(store)?;
         let mut report = Report::default();
+        self.listed_self = false;
         self.pull(store, now, &mut report)?;
+        let listed_self = self.listed_self;
         report.written = self.push(store)?;
+        if !listed_self && self.joined {
+            report.devices += 1; // this device's first file was just written
+        }
         Ok(report)
     }
 
@@ -171,6 +200,8 @@ impl Replica {
             if !valid_device(&device) {
                 continue;
             }
+            report.devices += 1;
+            self.listed_self |= device == self.device;
             let dir = format!("{DEVICES}/{device}");
             let names = store.list(&dir)?;
             // Forget files that are gone (replaced by a summary), so this list doesn't grow.
@@ -224,14 +255,14 @@ impl Replica {
     fn apply(&mut self, incoming: Change, now: u64) {
         self.clock.observe(&incoming.hlc);
         let Some(local) = self.entries.get_mut(&incoming.key) else {
-            self.entries.insert(incoming.key.clone(), Entry { change: incoming, pending: false });
+            self.entries.insert(incoming.key.clone(), Entry { change: incoming, pending: false, imported: false });
             return;
         };
         if order(&incoming) <= order(&local.change) {
             return;
         }
         let knew_local = incoming.base.as_ref().is_some_and(|b| *b >= local.change.hlc);
-        if local.pending && !knew_local {
+        if local.pending && !knew_local && !local.imported {
             #[cfg(test)]
             if self.bugs.keep_local_without_new_stamp {
                 return;
@@ -239,7 +270,7 @@ impl Replica {
             local.change.base = Some(incoming.hlc.clone());
             local.change.hlc = self.clock.tick(now);
         } else {
-            *local = Entry { change: incoming, pending: false };
+            *local = Entry { change: incoming, pending: false, imported: false };
         }
     }
 
@@ -275,7 +306,23 @@ impl Replica {
                     result = Ok(path);
                     break;
                 }
-                Err(StoreError::AlreadyExists) => continue,
+                Err(StoreError::AlreadyExists) => {
+                    // After a crash this device may write the same file again: then it's there
+                    // already, and the changes count as written.
+                    if store.read(&path).is_ok_and(|b| b == bytes) {
+                        self.joined = true;
+                        self.seen.insert(path.clone());
+                        result = Ok(path);
+                        break;
+                    }
+                    // Otherwise count on from this device's highest number.
+                    let dir = format!("{DEVICES}/{}", self.device);
+                    if let Ok(names) = store.list(&dir) {
+                        let top = names.iter().filter_map(|n| n.split('-').next()?.parse::<u64>().ok()).max().unwrap_or(0);
+                        self.seq = self.seq.max(top + 1);
+                    }
+                    continue;
+                }
                 Err(e) => {
                     result = Err(e.into());
                     break;
@@ -292,6 +339,7 @@ impl Replica {
                     && e.change.hlc == c.hlc
                 {
                     e.pending = false;
+                    e.imported = false;
                 }
             }
         }
@@ -346,7 +394,9 @@ impl Replica {
             deleted += self.delete_files(store, &old)?;
         }
         // Always written, even empty: the folder must keep one file of this device's.
-        self.write_own(store, own)?;
+        let summary = self.write_own(store, own)?;
+        // The summary may turn out to be a file that was there already: it stays.
+        old.retain(|p| *p != summary);
         if !early {
             deleted += self.delete_files(store, &old)?;
         }
@@ -378,7 +428,8 @@ impl Replica {
             u8::from(self.joined)
         );
         for e in self.entries.values() {
-            out.push_str(&format!("E\t{}\t{}\n", u8::from(e.pending), change_line(&e.change)));
+            let flags = u8::from(e.pending) | u8::from(e.imported) << 1;
+            out.push_str(&format!("E\t{flags}\t{}\n", change_line(&e.change)));
         }
         for s in &self.seen {
             out.push_str(&format!("seen\t{}\n", escape(s)));
@@ -400,9 +451,10 @@ impl Replica {
         r.joined = lines.next()?.strip_prefix("joined\t")? == "1";
         for line in lines {
             if let Some(rest) = line.strip_prefix("E\t") {
-                let (pending, change) = rest.split_once('\t')?;
+                let (flags, change) = rest.split_once('\t')?;
+                let flags: u8 = flags.parse().ok()?;
                 let change = parse_change(change)?;
-                r.entries.insert(change.key.clone(), Entry { change, pending: pending == "1" });
+                r.entries.insert(change.key.clone(), Entry { change, pending: flags & 1 != 0, imported: flags & 2 != 0 });
             } else {
                 r.seen.insert(unescape(line.strip_prefix("seen\t")?)?);
             }

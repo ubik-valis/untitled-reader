@@ -52,6 +52,39 @@ char *rc_book_status_json(const RcBook *book, uint32_t spine_index, int64_t page
 /* All themes with their names and colours, as JSON. Free with rc_string_free. */
 char *rc_themes_json(void);
 
+/* ---- Sync (docs/SYNC.md) ----
+   A sync handle may be used from several threads. rc_sync_run_* block: call them on a
+   background thread. Outcomes are JSON:
+   {"ok":true,"read":1,"written":2,"waiting":0,"newerApp":false,"devices":2} or
+   {"ok":false,"error":"libraryChanged"|"storage"|"address","message":"..."}. */
+typedef struct Session RcSync;
+typedef struct RcHttpResponse RcHttpResponse;
+
+/* Opens the sync state kept at state_path, or starts one for device (a random lowercase UUID
+   made once). Null on failure. Free with rc_sync_free. */
+RcSync *rc_sync_open(const char *state_path, const char *device);
+void rc_sync_free(RcSync *sync);
+/* Set a value (null value: delete). time_ms: when the user made the change. */
+void rc_sync_set(const RcSync *sync, const char *key, const char *value, uint64_t time_ms);
+/* A value the app had before sync was on; never replaces a newer one. time_ms 0 if unknown. */
+void rc_sync_import(const RcSync *sync, const char *key, const char *value, uint64_t time_ms);
+/* The value or null. Free with rc_string_free. */
+char *rc_sync_get(const RcSync *sync, const char *key);
+/* After "libraryChanged", when the user chooses to sync with the folder as it is now. */
+void rc_sync_join_library(const RcSync *sync);
+/* The key for a book's position. Free with rc_string_free. */
+char *rc_sync_book_key(const char *identifier, const char *file_name);
+/* Sync through a folder on this computer. Free the result with rc_string_free. */
+char *rc_sync_run_folder(const RcSync *sync, const char *folder, uint64_t now_ms);
+/* Sends one request with the platform's HTTP stack, calls rc_http_respond, then returns 0;
+   returns non-zero if the server couldn't be reached. headers are "Name: value\n" lines. */
+typedef int32_t (*RcHttpSend)(void *ctx, const char *method, const char *url, const char *headers,
+                              const uint8_t *body, size_t body_len, RcHttpResponse *response);
+void rc_http_respond(RcHttpResponse *response, uint16_t status, const uint8_t *body, size_t body_len);
+/* Sync with a WebDAV server (https only). Free the result with rc_string_free. */
+char *rc_sync_run_webdav(const RcSync *sync, const char *url, const char *user, const char *password,
+                         uint64_t now_ms, RcHttpSend send, void *ctx);
+
 void rc_bytes_free(RcBytes bytes);
 void rc_string_free(char *s);
 
