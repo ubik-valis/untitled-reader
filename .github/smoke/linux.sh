@@ -16,7 +16,7 @@ pid=$!
 shot library 5
 press "Add Sample Book"
 shot library-with-book
-press "long-sample" 64,72
+click 48 73  # the first library row (AT-SPI reports wrong positions for rows under Xvfb)
 shot opened 6
 click 860 500; shot next-page
 click 860 500; shot next-page-2
@@ -31,6 +31,6 @@ kill "$pid"; wait "$pid" 2>/dev/null
 "$app" >> "$out/app.log" 2>&1 &
 pid=$!
 sleep 4
-press "long-sample" 64,72
+click 48 73  # the first library row (AT-SPI reports wrong positions for rows under Xvfb)
 shot resumed 6
 kill "$pid"
