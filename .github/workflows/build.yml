@@ -113,15 +113,15 @@ jobs:
       - name: App
         run: gradle -p android assembleDebug -PversionName=${{ inputs.version }}
       - name: Package
-        if: inputs.package
         run: |
           mkdir -p dist
           cp android/app/build/outputs/apk/debug/app-debug.apk dist/UntitledReader-${{ inputs.version }}-android-test.apk
+      # Kept for every run (7 days), so each change can be tried on a phone or emulator.
       - uses: actions/upload-artifact@v4
-        if: inputs.package
         with:
           name: android
           path: dist/*
+          retention-days: ${{ inputs.package && 90 || 7 }}
 
   windows:
     name: Windows

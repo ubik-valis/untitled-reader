@@ -18,6 +18,9 @@
   column-gap: calc(2 * var(--r-pad-x)) !important;
   column-fill: auto !important;
   overflow: hidden !important;
+  /* No native panning or pinch zoom: the page script turns pages (some web views still pan an
+     overflow-hidden root by touch and would stop between two pages). */
+  touch-action: none;
   background: var(--r-bg, #fff) !important;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
@@ -28,6 +31,9 @@ body {
   padding: 0 !important;
   max-width: none !important;
   font-size: var(--r-font-size, 19px) !important;
+  /* The same kind of book face on every system, unless the book sets its own: Charter or
+     Iowan Old Style (Apple), Georgia (Windows), Noto Serif (Android, most Linux). */
+  font-family: Charter, "Iowan Old Style", Georgia, "Noto Serif", "DejaVu Serif", serif;
   line-height: var(--r-line-height, 1.5) !important;
   text-align: var(--r-align, justify);
   -webkit-hyphens: var(--r-hyphens, auto);

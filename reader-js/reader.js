@@ -109,20 +109,30 @@
     started = true;
     measure();
     show(target(location.hash), 'ready');
-    // Pictures and fonts that arrive later change the layout; follow them, keeping the place.
-    if (window.ResizeObserver) {
-      var lastW = root.scrollWidth;
-      new ResizeObserver(function () {
-        if (root.scrollWidth !== lastW) {
-          lastW = root.scrollWidth;
-          relayout();
-        }
-      }).observe(document.body || root);
-    }
+    // Pictures and fonts that arrive later change the number of pages; follow them, keeping
+    // the place. (The body's own size doesn't change when columns are added, so watching it is
+    // not enough.) All of these are events: nothing runs while nothing happens.
+    var natural = function () {
+      if (marker) marker.style.display = 'none';
+      var w = root.scrollWidth;
+      if (marker) marker.style.display = 'block';
+      return w;
+    };
+    var lastW = natural();
+    var check = function () {
+      var w = natural();
+      if (w !== lastW) {
+        lastW = w;
+        relayout();
+      }
+    };
+    if (window.ResizeObserver) new ResizeObserver(check).observe(document.body || root);
+    if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', check);
+    document.addEventListener('load', check, true); // pictures (load events don't bubble)
   }
 
   // Taps: left third back, right third forward (mirrored for right-to-left books), middle: menu.
-  var swiped = false;
+  var swipedAt = -1e9;
   document.addEventListener('click', function (e) {
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (a) {
@@ -137,10 +147,8 @@
       }
       return;
     }
-    if (swiped) {
-      swiped = false;
-      return;
-    }
+    // A swipe can be followed by a click from the same touch; ignore only that one.
+    if (performance.now() - swipedAt < 500) return;
     var sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
     var x = e.clientX / window.innerWidth;
@@ -162,7 +170,7 @@
     if (Math.abs(dx) < 50) return;
     var sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
-    swiped = true;
+    swipedAt = performance.now();
     if ((dx < 0) !== rtl) next();
     else prev();
   }, { passive: true });
@@ -178,11 +186,16 @@
   });
 
   // A screen reader moving through the text scrolls the page itself; follow it.
+  // Scrolling the page script didn't ask for (screen readers moving through the text, or a web
+  // view that pans by touch anyway): settle on the nearest whole page.
   window.addEventListener('scroll', function () {
     if (!width) return;
-    var n = Math.round(Math.abs(window.scrollX) / width);
-    if (n !== page) {
-      page = Math.max(0, Math.min(pages - 1, n));
+    var x = Math.abs(window.scrollX);
+    var n = Math.max(0, Math.min(pages - 1, Math.round(x / width)));
+    if (Math.abs(x - n * width) > 1) {
+      show(n);
+    } else if (n !== page) {
+      page = n;
       report('page');
     }
   }, { passive: true });

@@ -65,6 +65,9 @@ class ReaderActivity : Activity() {
         )
         book.apply(settings)
 
+        val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
+        // Test builds only: inspect the page with chrome://inspect and see its console in logcat.
+        WebView.setWebContentsDebuggingEnabled(debuggable)
         web = WebView(this).apply {
             settings.javaScriptEnabled = true
             settings.allowFileAccess = false
@@ -78,6 +81,14 @@ class ReaderActivity : Activity() {
             overScrollMode = View.OVER_SCROLL_NEVER
             addJavascriptInterface(Bridge(), "ReaderBridge")
             webViewClient = Client()
+            if (debuggable) {
+                webChromeClient = object : android.webkit.WebChromeClient() {
+                    override fun onConsoleMessage(m: android.webkit.ConsoleMessage): Boolean {
+                        Log.d(TAG, "console: ${m.message()} (${m.sourceId()}:${m.lineNumber()})")
+                        return true
+                    }
+                }
+            }
         }
         footer = TextView(this).apply {
             textSize = 11f
@@ -172,6 +183,7 @@ class ReaderActivity : Activity() {
 
     /** Messages from the page script; see reader-js/reader.js. */
     private fun handle(json: String) {
+        if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) Log.d(TAG, "message $json")
         val m = JSONObject(json)
         when (m.optString("type")) {
             "ready", "page" -> {
