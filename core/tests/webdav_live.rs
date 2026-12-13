@@ -3,6 +3,9 @@
 //! through `curl`, standing in for the platform's HTTP stack.
 
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
 use std::process::{Command, Stdio};
 
 use reader_core::sync::Replica;
@@ -14,13 +17,14 @@ struct Curl;
 impl Http for Curl {
     fn send(&self, r: &Request) -> Result<Response, String> {
         let dir = std::env::temp_dir();
-        let out = dir.join(format!("webdav-live-{}-out", std::process::id()));
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let out = dir.join(format!("webdav-live-{}-{n}-out", std::process::id()));
         let mut cmd = Command::new("curl");
         cmd.args(["-sS", "--max-time", "30", "-X", r.method, "-o"]).arg(&out).args(["-w", "%{http_code}"]);
         // Headers (with the password) go through stdin, not the command line.
         cmd.args(["-H", "@-"]);
         if !r.body.is_empty() {
-            let body = dir.join(format!("webdav-live-{}-body", std::process::id()));
+            let body = dir.join(format!("webdav-live-{}-{n}-body", std::process::id()));
             std::fs::write(&body, &r.body).map_err(|e| e.to_string())?;
             cmd.arg("--data-binary").arg(format!("@{}", body.display()));
         }
@@ -35,6 +39,7 @@ impl Http for Curl {
         let status = String::from_utf8_lossy(&done.stdout).trim().parse().map_err(|_| "no status".to_string())?;
         let body = std::fs::read(&out).unwrap_or_default();
         let _ = std::fs::remove_file(&out);
+        let _ = std::fs::remove_file(dir.join(format!("webdav-live-{}-{n}-body", std::process::id())));
         Ok(Response { status, body })
     }
 }
@@ -61,7 +66,7 @@ fn real_server_basics() {
 
 #[test]
 fn real_server_sync() {
-    let Some(s) = store("library with spaces") else { return eprintln!("WEBDAV_URL not set; skipped") };
+    let Some(s) = store("library%20with%20spaces") else { return eprintln!("WEBDAV_URL not set; skipped") };
     let mut devices: Vec<Replica> = ["phone", "laptop", "tablet"].iter().map(|n| Replica::new(n).unwrap()).collect();
     let keys = ["pos/Ünïcode book (1).epub", "setting/theme", "pos/other"];
     for step in 0..60u64 {
