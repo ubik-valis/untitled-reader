@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use super::replica::{Replica, Report, SyncError};
+use super::segment::{escape, fnv1a, unescape};
 use super::store::{Store, StoreError};
 
 pub const THEME_KEY: &str = "setting/theme";
@@ -39,10 +40,45 @@ enum Edit {
     SetIfAbsent(String, String, u64),
 }
 
+impl Edit {
+    /// One journal line: `S\t<time>\t<key>\t<value>`, `D\t<time>\t<key>` or `I\t<time>\t<key>\t<value>`.
+    fn line(&self) -> String {
+        match self {
+            Edit::Set(k, Some(v), t) => format!("S\t{t}\t{}\t{}\n", escape(k), escape(v)),
+            Edit::Set(k, None, t) => format!("D\t{t}\t{}\n", escape(k)),
+            Edit::SetIfAbsent(k, v, t) => format!("I\t{t}\t{}\t{}\n", escape(k), escape(v)),
+        }
+    }
+
+    fn parse(line: &str) -> Option<Edit> {
+        let f: Vec<&str> = line.split('\t').collect();
+        let t = f.get(1)?.parse().ok()?;
+        match (f[0], f.len()) {
+            ("S", 4) => Some(Edit::Set(unescape(f[2])?, Some(unescape(f[3])?), t)),
+            ("D", 3) => Some(Edit::Set(unescape(f[2])?, None, t)),
+            ("I", 4) => Some(Edit::SetIfAbsent(unescape(f[2])?, unescape(f[3])?, t)),
+            _ => None,
+        }
+    }
+}
+
+/// After this many journal lines the whole state is written again and the journal starts over.
+const JOURNAL_LIMIT: usize = 2_000;
+
+/// Edits since the state file was last written, one line each, so a page turn appends a line
+/// instead of rewriting the whole state (which grows with the library). The first line names
+/// the state file it continues (`UR-JOURNAL 1\t<checksum of the state file>`); a journal that
+/// doesn't match, such as one left by a crash right after the state was written, is ignored.
+struct Journal {
+    path: PathBuf,
+    lines: usize,
+}
+
 pub struct Session {
     path: PathBuf,
     replica: Mutex<Replica>,
     queue: Mutex<Vec<Edit>>,
+    journal: Mutex<Journal>,
 }
 
 /// The result of [`Session::run`].
@@ -73,14 +109,46 @@ impl Outcome {
 impl Session {
     /// Opens the replica kept at `state` (a file in the app's own storage), or starts a new one
     /// for `device` (a random lowercase UUID the app made once).
+    ///
+    /// A damaged state file (cut short by a full disk, a bad backup, edited by hand) is kept next
+    /// to it as `<name>.damaged` and sync starts again: the next sync reads everything back from
+    /// the cloud, this device's own earlier files included. Only edits that were never sent are
+    /// lost; the simulator checks that nothing the cloud has is.
     pub fn open(state: impl Into<PathBuf>, device: &str) -> Result<Session, String> {
         let path = state.into();
-        let replica = match std::fs::read_to_string(&path) {
-            Ok(text) => Replica::load(&text).ok_or("The sync state is damaged")?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Replica::new(device).ok_or("Bad device name")?,
+        let journal_path = path.with_extension("journal");
+        let fresh = || Replica::new(device).ok_or_else(|| "Bad device name".to_string());
+        let mut replay = Vec::new();
+        let replica = match std::fs::read(&path) {
+            Ok(bytes) => match std::str::from_utf8(&bytes).ok().and_then(Replica::load) {
+                Some(r) => {
+                    replay = read_journal(&journal_path, fnv1a(&bytes));
+                    r
+                }
+                None => {
+                    let mut aside = path.clone().into_os_string();
+                    aside.push(".damaged");
+                    std::fs::rename(&path, &aside).map_err(|e| format!("The sync state is damaged and can't be moved aside: {e}"))?;
+                    fresh()?
+                }
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => fresh()?,
             Err(e) => return Err(e.to_string()),
         };
-        Ok(Session { path, replica: Mutex::new(replica), queue: Mutex::new(Vec::new()) })
+        let session = Session {
+            path,
+            replica: Mutex::new(replica),
+            queue: Mutex::new(replay),
+            journal: Mutex::new(Journal { path: journal_path, lines: 0 }),
+        };
+        // Apply what the journal kept and start a clean state file and journal from there.
+        {
+            let mut j = session.journal.lock().unwrap_or_else(|e| e.into_inner());
+            let mut r = session.lock();
+            session.apply_queue(&mut r);
+            session.save_all(&r, &mut j).map_err(|e| format!("The sync state can't be saved: {e}"))?;
+        }
+        Ok(session)
     }
 
     pub fn device(&self) -> String {
@@ -104,12 +172,17 @@ impl Session {
     }
 
     fn edit(&self, e: Edit) {
+        let mut j = self.journal.lock().unwrap_or_else(|e| e.into_inner());
+        // Kept on disk at once (one appended line), so a crash or a killed app loses nothing.
+        let kept = append(&j.path, &e.line()).is_ok();
+        j.lines += 1;
         self.queue.lock().unwrap_or_else(|e| e.into_inner()).push(e);
         // If no sync is running, apply now; otherwise the sync applies it when done.
-        if let Ok(mut r) = self.replica.try_lock()
-            && self.apply_queue(&mut r)
-        {
-            let _ = self.save(&r);
+        if let Ok(mut r) = self.replica.try_lock() {
+            self.apply_queue(&mut r);
+            if !kept || j.lines >= JOURNAL_LIMIT {
+                let _ = self.save_all(&r, &mut j);
+            }
         }
     }
 
@@ -164,8 +237,11 @@ impl Session {
         if result.is_ok() {
             let _ = r.compact(store, now, 16);
         }
-        self.apply_queue(&mut r);
-        let saved = self.save(&r);
+        let saved = {
+            let mut j = self.journal.lock().unwrap_or_else(|e| e.into_inner());
+            self.apply_queue(&mut r);
+            self.save_all(&r, &mut j)
+        };
         match (result, saved) {
             (Ok(report), Ok(())) => Outcome::Done(report),
             (Ok(_), Err(e)) => Outcome::Failed(format!("The sync state can't be saved: {e}")),
@@ -176,14 +252,39 @@ impl Session {
 
     /// After [`Outcome::LibraryChanged`], when the user chooses to sync with this folder.
     pub fn join_library(&self) {
+        // Same order as `run` (replica, then journal), so the two can't wait on each other.
         let mut r = self.lock();
+        let mut j = self.journal.lock().unwrap_or_else(|e| e.into_inner());
+        self.apply_queue(&mut r);
         r.join_library();
-        let _ = self.save(&r);
+        let _ = self.save_all(&r, &mut j);
     }
 
-    fn save(&self, r: &Replica) -> std::io::Result<()> {
-        write_atomically(&self.path, r.save().as_bytes())
+    /// Writes the whole state, then a new journal that continues it. Call with the journal
+    /// locked and every queued edit applied.
+    fn save_all(&self, r: &Replica, j: &mut Journal) -> std::io::Result<()> {
+        let text = r.save();
+        write_atomically(&self.path, text.as_bytes())?;
+        write_atomically(&j.path, format!("UR-JOURNAL 1\t{:016x}\n", fnv1a(text.as_bytes())).as_bytes())?;
+        j.lines = 0;
+        Ok(())
     }
+}
+
+/// The edits in the journal at `path`, if it continues the state file with checksum `state`.
+/// A last line cut short (power lost while writing) is left out.
+fn read_journal(path: &Path, state: u64) -> Vec<Edit> {
+    let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
+    let mut lines = text.split_inclusive('\n');
+    if lines.next() != Some(format!("UR-JOURNAL 1\t{state:016x}\n").as_str()) {
+        return Vec::new();
+    }
+    lines.filter_map(|l| l.strip_suffix('\n')).map_while(Edit::parse).collect()
+}
+
+fn append(path: &Path, line: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    std::fs::OpenOptions::new().append(true).open(path)?.write_all(line.as_bytes())
 }
 
 fn describe(e: &StoreError) -> String {
@@ -197,7 +298,9 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let tmp = path.with_extension("tmp");
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }
@@ -214,6 +317,80 @@ mod tests {
         assert_eq!(parse_position(&position_value(3, 0.25)), Some((3, 0.25)));
         assert_eq!(parse_position("x"), None);
         assert_eq!(parse_position("1 NaN"), None);
+    }
+
+    #[test]
+    fn a_damaged_state_file_starts_again_without_losing_synced_values() {
+        let d = std::env::temp_dir().join(format!("ur-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let store = FolderStore::new(d.join("cloud"));
+        let state = d.join("phone.txt");
+        {
+            let phone = Session::open(&state, "phone").unwrap();
+            for b in 0..40 {
+                phone.set(&format!("pos/id:book{b}"), Some(&position_value(b, 0.5)), 1_000 + b as u64);
+                assert!(matches!(phone.run(&store, 2_000 + b as u64), Outcome::Done(_)));
+            }
+        }
+        for damage in [&b"UR-REPLICA 1\ndevice\tphone\nclock\t12"[..], b"\xff\xfe garbage", b""] {
+            std::fs::write(&state, damage).unwrap();
+            let phone = Session::open(&state, "phone").expect("a damaged state file must not stop the app");
+            assert!(d.join("phone.txt.damaged").exists(), "the damaged file is kept for inspection");
+            // Syncing and tidying up many times reads back, and keeps, what this device wrote before.
+            for round in 0..20 {
+                assert!(matches!(phone.run(&store, 10_000 + round), Outcome::Done(_)));
+            }
+            for b in 0..40 {
+                assert_eq!(phone.get(&format!("pos/id:book{b}")), Some(position_value(b, 0.5)), "book {b}");
+            }
+        }
+        let late = Session::open(d.join("late.txt"), "late").unwrap();
+        assert!(matches!(late.run(&store, 50_000), Outcome::Done(_)));
+        assert_eq!(late.values().len(), 40, "a device joining later still sees everything");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn edits_survive_a_killed_app_without_rewriting_the_state() {
+        let d = std::env::temp_dir().join(format!("ur-journal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let state = d.join("s.txt");
+        {
+            let s = Session::open(&state, "phone").unwrap();
+            let size = std::fs::metadata(&state).unwrap().len();
+            for i in 0..100u32 {
+                s.set(&format!("pos/id:b{}", i % 10), Some(&position_value(i, 0.5)), 1_000 + i as u64);
+            }
+            s.set("pos/id:b3", None, 5_000);
+            s.set_if_absent("pos/id:old", "1 0.10000", 0);
+            assert_eq!(std::fs::metadata(&state).unwrap().len(), size, "page turns must not rewrite the state file");
+        } // the app is killed here: nothing more is written
+        // Power lost while writing the last line: it is cut short.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(d.join("s.journal")).unwrap();
+            f.write_all(b"S\t9999\tpos/id:b1\t7 0.9").unwrap();
+        }
+        let s = Session::open(&state, "phone").unwrap();
+        assert_eq!(s.get("pos/id:b9"), Some(position_value(99, 0.5)));
+        assert_eq!(s.get("pos/id:b3"), None);
+        assert_eq!(s.get("pos/id:b1"), Some(position_value(91, 0.5)), "a cut-short line is left out");
+        assert_eq!(s.get("pos/id:old").as_deref(), Some("1 0.10000"));
+        drop(s);
+        // A crash right after the state was written but before the journal started over: the
+        // old journal no longer matches and is not applied twice.
+        let s = Session::open(&state, "phone").unwrap();
+        let before = s.values();
+        s.set("pos/id:b2", Some("2 0.20000"), 6_000);
+        let journal = std::fs::read(d.join("s.journal")).unwrap();
+        let Outcome::Done(_) = s.run(&FolderStore::new(d.join("cloud")), 7_000) else { panic!() };
+        drop(s);
+        std::fs::write(d.join("s.journal"), journal).unwrap();
+        let s = Session::open(&state, "phone").unwrap();
+        assert_eq!(s.get("pos/id:b2").as_deref(), Some("2 0.20000"));
+        assert_eq!(s.values().len(), before.len());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

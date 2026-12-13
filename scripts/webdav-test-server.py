@@ -17,8 +17,9 @@ EXPECTED = "Basic " + base64.b64encode(f"{USER}:{PASSWORD}".encode()).decode()
 class Dav(BaseHTTPRequestHandler):
     def path_on_disk(self):
         rel = urllib.parse.unquote(urllib.parse.urlsplit(self.path).path).lstrip("/")
-        full = os.path.realpath(os.path.join(ROOT, rel))
-        if not (full + "/").startswith(os.path.realpath(ROOT) + "/"):
+        root = os.path.realpath(ROOT)
+        full = os.path.realpath(os.path.join(root, *[p for p in rel.split("/") if p]))
+        if os.path.commonpath([root, full]) != root:  # works with \ on Windows too
             return None
         return full
 

@@ -78,7 +78,8 @@ Open the `.pkg`. When macOS refuses, go to **System Settings → Privacy & Secur
 <summary><b>Windows</b>: "Windows protected your PC"</summary>
 
 Run the `setup.exe` and click **More info → Run anyway**. It installs for your user only, adds
-a Start menu entry and can be removed in **Settings → Apps**. Your books stay in
+a Start menu entry and can be removed in **Settings → Apps**. On Windows 10 without WebView2,
+setup says so at the end and offers to open Microsoft's WebView2 page. Your books stay in
 `%LOCALAPPDATA%\UntitledReader`. (Or unzip the `.zip` and run `UntitledReader.exe`.)
 </details>
 

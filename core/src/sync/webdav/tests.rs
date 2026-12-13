@@ -234,3 +234,53 @@ fn devices_sync_with_full_urls_in_listings() {
 fn devices_sync_with_a_server_that_replaces_files() {
     devices_agree(&Server { ignore_if_none_match: true, ..Server::new() });
 }
+
+/// Over WebDAV the app only ever writes and deletes its own files in its own device folder, and
+/// never touches anything else the user keeps on the server.
+#[test]
+fn only_our_own_files_are_ever_written_or_deleted() {
+    let server = Server::new();
+    let user = "/remote.php/dav/files/alex b";
+    let theirs = [
+        format!("{user}/Photos/cat.jpg"),
+        format!("{user}/Reader/A Book.epub"),
+        format!("{user}/Reader/devices/phone/notes.txt"),
+        format!("{user}/Reader/devices/phone/00000001-0000000000000000 (conflict).seg"),
+        format!("{user}/Reader/devices/tablet/00000001-deadbeefdeadbeef.seg"),
+    ];
+    for p in &theirs {
+        let mut dir = parent(p).to_string();
+        while dir.len() > user.len() {
+            server.folders.borrow_mut().insert(dir.clone());
+            dir = parent(&dir).to_string();
+        }
+        server.files.borrow_mut().insert(p.clone(), format!("theirs: {p}").into_bytes());
+    }
+    let mut phone = Replica::new("phone").unwrap();
+    let mut laptop = Replica::new("laptop").unwrap();
+    for round in 0..50u64 {
+        let now = 1_000 + round * 10;
+        phone.set("pos/x", &format!("{round} 0.5"), now);
+        laptop.set("setting/theme", "night", now);
+        let _ = phone.sync(&store(&server), now);
+        let _ = laptop.sync(&store(&server), now);
+        let _ = phone.compact(&store(&server), now, 1);
+        let _ = laptop.compact(&store(&server), now, 1);
+    }
+    for p in &theirs {
+        assert_eq!(server.files.borrow().get(p).map(|b| b.as_slice()), Some(format!("theirs: {p}").as_bytes()), "{p} was changed");
+    }
+    let base = format!("https://cloud.test{}/Reader/", user.replace(' ', "%20"));
+    for r in server.requests.borrow().iter() {
+        let (method, url) = r.split_once(' ').unwrap();
+        match method {
+            "PROPFIND" | "GET" => assert!(url.starts_with(&base) || format!("{url}/") == base, "{r} reads outside the library"),
+            "PUT" | "DELETE" => {
+                let own = ["phone", "laptop"].iter().any(|d| url.starts_with(&format!("{base}devices/{d}/")));
+                assert!(own && url.ends_with(".seg") && !url.contains("conflict"), "{r} writes outside our own files");
+            }
+            "MKCOL" => assert!(url.starts_with(&base) || format!("{url}/") == base, "{r} makes a folder outside the library"),
+            other => panic!("unexpected method {other}"),
+        }
+    }
+}

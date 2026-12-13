@@ -217,6 +217,14 @@ fn run(seed: u64, bugs: Bugs) -> Result<(), String> {
                 }
             }
             90..=94 => d.saved = d.replica.save(),
+            _ if rng.chance(20) => {
+                // The state file is lost or damaged (disk full, restored backup): the app keeps the
+                // damaged file aside and starts again under the same device name. Unsent edits are
+                // gone, but nothing the cloud already has may be lost, for anyone.
+                d.replica = Replica::new(&format!("dev-{i}")).unwrap();
+                d.replica.bugs = bugs;
+                d.saved = d.replica.save();
+            }
             _ => {
                 // The app is killed: back to what it last kept.
                 d.replica = Replica::load(&d.saved).ok_or("saved state didn't load")?;

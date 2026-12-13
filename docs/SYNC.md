@@ -101,7 +101,20 @@ with every device, plus a new device that joins last, holding the same values.
   - A file cut short could block a shared library file for good. So there is no shared file.
   - After a crash, tidying up could delete a file the device hadn't read.
 
+Devices can also lose their state file outright and start again; nothing the cloud already has
+may be lost.
+
 To replay one run: `SYNC_SIM_SEED=123 cargo test --release --lib sync::sim::one_seed -- --ignored`.
+
+More tests, run on every build:
+
+| File | Checks |
+|---|---|
+| `core/tests/data_safety.rs` | Reading a book never changes the file (bytes and date, also read-only files). Sync never changes or removes anything else in the folder: books, other apps' files, cloud conflict copies, look-alikes in our own folders. Hostile names can't reach outside the folder. |
+| `core/src/sync/webdav/tests.rs` | Over WebDAV only our own `.seg` files in our own device folders are ever written or deleted. |
+| `core/tests/sync_scenarios.rs` | A clock ten years ahead can't freeze a position; a clock at 1970 still syncs; weeks offline keep both devices' books; removed stays removed; eight devices agree. |
+| `core/src/sync/session.rs` | A damaged state file starts again and gets everything back from the cloud; edits survive a killed app; a stale journal is not applied twice. |
+| `core/tests/performance.rs` | Speed budgets (release mode, every OS): a 300,000-word book, a 250,000-word chapter, 2,000 chapters, a 10,000-book library synced and read by a new device, tidying 300 files. |
 
 ## Not done yet
 
@@ -139,7 +152,9 @@ Every app does the same, so sync looks and behaves alike everywhere.
 
 - The device name is a random lowercase UUID, made once and kept in the app's settings.
 - The state lives in `sync-state.txt` in the app's own data folder:
-  `rc_sync_open(path, device)` / `Core.syncOpen`.
+  `rc_sync_open(path, device)` / `Core.syncOpen`. Next to it the core keeps `sync-state.journal`
+  (one line per edit, so a page turn never rewrites the whole state) and, if the state was ever
+  damaged, `sync-state.txt.damaged`. Apps must not touch these files.
 
 **Values:**
 

@@ -69,3 +69,11 @@ Newest first. Not legal advice.
 | Password (Linux) | Secret Service via libsecret (crate `libsecret` 0.8, MIT; links the system's LGPL-2.1+ libsecret dynamically, like GTK). Without a Secret Service the password stays in memory until the app closes, and the dialog says so. Turning sync off removes it. | Security, licences | Done; `.deb` depends on `libsecret-1-0`, `.rpm` on `libsecret`. |
 | HTTP | Windows: `HttpClient`, no cookies, no redirects. Linux: libsoup 3 (already part of WebKitGTK), no cookies, no saved sign-ins, redirects only on the same host. TLS is the system's own. 30-second timeouts. | Export compliance | No own cryptography. |
 | Device name | A random UUID per install, in the app's state file. | Data minimisation | Fine. |
+
+## 2026-12-14: Release pipeline and installer checks
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Releases | Releases are published only after every package was installed on clean systems and started (`install-test.yml`). Manual "Release" in the Actions tab; practice runs publish nothing. | ProdHaftG (tested software), CRA | Done. Builds stay unsigned test builds; signing and store accounts are owner decisions (plan §14). |
+| Windows setup | If WebView2 is missing, setup says so and, only if the user clicks Yes, opens Microsoft's WebView2 web page in the browser. Setup downloads and bundles nothing from Microsoft. | No third-party requests without the user's action; Microsoft redistribution terms not needed | Done. Bundling Microsoft's bootstrapper would need the owner to accept Microsoft's terms (plan §14 #3). |
+| CI test server | Windows CI and the smoke test start `scripts/webdav-test-server.py` on 127.0.0.1 with throw-away credentials written in the workflow; they protect nothing. | No secrets in git | Fine: not secrets. |

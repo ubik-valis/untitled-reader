@@ -1,4 +1,4 @@
-; Windows installer (Inno Setup 6). Built in CI:
+﻿; Windows installer (Inno Setup 6). Built in CI:
 ;   iscc /DAppVersion=1.2.3 /DArch=x64 /DSourceDir=..\..\out\win-x64 UntitledReader.iss
 ; Installs for the current user only (no administrator rights), with a progress bar, a Start
 ; menu entry, an optional desktop icon and an uninstaller. Books and settings in
@@ -59,3 +59,32 @@ Name: "{autodesktop}\Untitled Reader"; Filename: "{app}\UntitledReader.exe"; Tas
 
 [Run]
 Filename: "{app}\UntitledReader.exe"; Description: "{cm:LaunchProgram,Untitled Reader}"; Flags: nowait postinstall skipifsilent
+
+[CustomMessages]
+en.NoWebView2=Untitled Reader shows book pages with Microsoft Edge WebView2, which is not installed on this computer (Windows 11 includes it).%n%nAfter setup, install it from Microsoft's website, then open Untitled Reader.%n%nOpen Microsoft's WebView2 page now?
+de.NoWebView2=Untitled Reader zeigt Buchseiten mit Microsoft Edge WebView2 an, das auf diesem Computer nicht installiert ist (Windows 11 enthält es).%n%nInstallieren Sie es nach dem Setup von der Microsoft-Website und öffnen Sie dann Untitled Reader.%n%nDie WebView2-Seite von Microsoft jetzt öffnen?
+
+[Code]
+// WebView2 registers itself here (Microsoft's documented check: a version other than empty or 0.0.0.0).
+function HasWebView2Key(Root: Integer; Key: String): Boolean;
+var Version: String;
+begin
+  Result := RegQueryStringValue(Root, Key, 'pv', Version) and (Version <> '') and (Version <> '0.0.0.0');
+end;
+
+function HasWebView2: Boolean;
+var Id: String;
+begin
+  Id := '\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}';
+  Result := HasWebView2Key(HKLM, 'SOFTWARE\WOW6432Node' + Id) or HasWebView2Key(HKLM, 'SOFTWARE' + Id)
+    or HasWebView2Key(HKCU, 'Software' + Id);
+end;
+
+// Setup goes on either way; it only says what is missing. Nothing is downloaded by setup itself.
+procedure CurStepChanged(CurStep: TSetupStep);
+var Code: Integer;
+begin
+  if (CurStep = ssPostInstall) and not HasWebView2 then
+    if SuppressibleMsgBox(CustomMessage('NoWebView2'), mbInformation, MB_YESNO, IDNO) = IDYES then
+      ShellExec('open', 'https://developer.microsoft.com/microsoft-edge/webview2/', '', '', SW_SHOWNORMAL, ewNoWait, Code);
+end;
