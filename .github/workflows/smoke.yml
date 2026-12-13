@@ -1,0 +1,68 @@
+# Starts a released Windows and Linux build, clicks through it and keeps screenshots, so the
+# apps can be checked without a Windows or Linux machine. Run it by hand from the Actions tab.
+name: Smoke test
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release to test (empty = newest)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install what the app and the test need
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-4-1 libwebkitgtk-6.0-4 \
+            xvfb xdotool imagemagick at-spi2-core python3-gi gir1.2-atspi-2.0 dbus-x11
+      - name: Download the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ inputs.tag }}"
+          [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+          gh release download "$tag" -p '*linux-x86_64.tar.gz' -D rel
+          tar -C rel -xzf rel/*.tar.gz
+      - name: Run and click through
+        run: |
+          Xvfb :99 -screen 0 1000x1100x24 &
+          export DISPLAY=:99 GTK_A11Y=atspi NO_AT_BRIDGE=0
+          sleep 2
+          dbus-run-session -- bash -c '/usr/libexec/at-spi-bus-launcher --launch-immediately & sleep 2; .github/smoke/linux.sh "$(ls -d rel/*/bin/untitled-reader)" shots'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-linux
+          path: shots
+
+  windows:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - name: Download the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${{ inputs.tag }}"
+          [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+          gh release download "$tag" -p '*windows-x64.zip' -D rel
+          cd rel && unzip -q *.zip
+      - name: Run and click through
+        shell: powershell
+        run: |
+          $exe = Get-ChildItem rel -Recurse -Filter UntitledReader.exe | Select-Object -First 1
+          Write-Host "app: $($exe.FullName)"
+          .github/smoke/windows.ps1 -App $exe.FullName -Out shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-windows
+          path: shots
