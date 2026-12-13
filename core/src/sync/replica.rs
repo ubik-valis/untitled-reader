@@ -403,10 +403,8 @@ impl Replica {
                 let (pending, change) = rest.split_once('\t')?;
                 let change = parse_change(change)?;
                 r.entries.insert(change.key.clone(), Entry { change, pending: pending == "1" });
-            } else if let Some(s) = line.strip_prefix("seen\t") {
-                r.seen.insert(unescape(s)?);
             } else {
-                return None;
+                r.seen.insert(unescape(line.strip_prefix("seen\t")?)?);
             }
         }
         Some(r)
