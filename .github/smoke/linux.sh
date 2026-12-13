@@ -7,7 +7,8 @@ mkdir -p "$out"
 here="$(cd "$(dirname "$0")" && pwd)"
 n=0
 shot() { n=$((n+1)); sleep "${2:-2}"; import -window root "$out/$(printf %02d $n)-$1.png"; echo "shot $n $1"; }
-press() { python3 "$here/atspi.py" "$1" || echo "FAILED to press $1"; }
+# Press by accessible name; if a name is missing, say so and click where the control sits.
+press() { python3 "$here/atspi.py" "$1" || { echo "FAILED to press $1"; [ -n "${2:-}" ] && xdotool mousemove ${2/,/ } click 1; }; }
 click() { xdotool mousemove "$1" "$2" click 1; }
 
 "$app" > "$out/app.log" 2>&1 &
@@ -15,12 +16,13 @@ pid=$!
 shot library 5
 press "Add Sample Book"
 shot library-with-book
-press "A Long Sample Book" || true
+press "long-sample" 64,72
 shot opened 6
 click 860 500; shot next-page
 click 860 500; shot next-page-2
 xdotool mousemove 450 500 keydown --delay 0 Right keyup Right 2>/dev/null; shot key-right
 press "Next theme"; press "Larger text"; press "Larger text"; shot night-larger 3
+click 450 500; shot middle-tap
 press "Contents"; shot contents
 xdotool key Escape; shot after-contents
 click 40 500; click 40 500; click 40 500; shot back-three
@@ -29,6 +31,6 @@ kill "$pid"; wait "$pid" 2>/dev/null
 "$app" >> "$out/app.log" 2>&1 &
 pid=$!
 sleep 4
-press "A Long Sample Book" || true
+press "long-sample" 64,72
 shot resumed 6
 kill "$pid"

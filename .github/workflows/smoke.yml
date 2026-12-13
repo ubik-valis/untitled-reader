@@ -54,7 +54,7 @@ jobs:
           tag="${{ inputs.tag }}"
           [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
           gh release download "$tag" -p '*windows-x64.zip' -D rel
-          cd rel && unzip -q *.zip
+          cd rel && 7z x -y -bso0 *.zip
       - name: Run and click through
         shell: powershell
         run: |

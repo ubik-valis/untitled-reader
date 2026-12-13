@@ -73,8 +73,10 @@ fn build(app: &gtk::Application) {
     let contents = button("view-list-symbolic", "Contents");
     let smaller = gtk::Button::with_label("A−");
     smaller.set_tooltip_text(Some("Smaller text"));
+    smaller.update_property(&[gtk::accessible::Property::Label("Smaller text")]);
     let larger = gtk::Button::with_label("A+");
     larger.set_tooltip_text(Some("Larger text"));
+    larger.update_property(&[gtk::accessible::Property::Label("Larger text")]);
     let theme = button("weather-clear-night-symbolic", "Next theme");
     for b in [&back, &contents, &smaller, &larger, &theme] {
         reader_bar.append(b);
@@ -279,7 +281,8 @@ fn reload(shared: &Shared) {
         .unwrap_or_default();
     names.sort_by_key(|n| n.to_lowercase());
     for name in names {
-        let label = gtk::Label::new(Some(name.trim_end_matches(".epub")));
+        let title = name.trim_end_matches(".epub");
+        let label = gtk::Label::new(Some(title));
         label.set_xalign(0.0);
         label.set_margin_top(12);
         label.set_margin_bottom(12);
@@ -287,6 +290,7 @@ fn reload(shared: &Shared) {
         let row = gtk::ListBoxRow::new();
         row.set_child(Some(&label));
         row.set_widget_name(&name);
+        row.update_property(&[gtk::accessible::Property::Label(title)]);
         list.append(&row);
     }
 }
