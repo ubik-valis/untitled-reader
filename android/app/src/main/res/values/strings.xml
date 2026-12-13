@@ -14,4 +14,6 @@
     <string name="theme">Theme</string>
     <string name="smaller">Smaller text</string>
     <string name="larger">Larger text</string>
+    <string name="previous_page">Previous page</string>
+    <string name="next_page">Next page</string>
 </resources>

@@ -41,17 +41,8 @@ final class ReaderModel {
 
     var totalProgression: Double { book.totalProgression(spine: spine, progression: progression) }
 
-    var chapterTitle: String {
-        let href = book.info.spine.indices.contains(spine) ? book.info.spine[spine].href : ""
-        func find(_ entries: [BookInfo.TocEntry]) -> String? {
-            for e in entries {
-                if e.href.hasPrefix(href) { return e.title }
-                if let t = find(e.children) { return t }
-            }
-            return nil
-        }
-        return find(book.info.toc) ?? ""
-    }
+    /// The status line under the page, from the core.
+    var status: BookStatus { book.status(spine: spine, page: page, pages: pages, progression: progression) }
 
     func start() {
         let saved = Positions.position(for: bookID)

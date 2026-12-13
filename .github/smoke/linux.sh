@@ -21,9 +21,10 @@ shot opened 6
 click 860 500; shot next-page
 click 860 500; shot next-page-2
 xdotool mousemove 450 500 keydown --delay 0 Right keyup Right 2>/dev/null; shot key-right
-press "Next theme"; press "Larger text"; press "Larger text"; shot sepia-larger 3
-click 450 500; shot middle-tap-hides-bar
 click 450 500; shot middle-tap-shows-bar
+press "Sepia"; press "Larger text"; press "Larger text"; shot sepia-larger 3
+press "Night"; shot night 2
+click 450 300; shot middle-tap-hides-bar
 press "Contents"; shot contents
 xdotool key Escape; shot after-contents
 click 40 500; click 40 500; click 40 500; shot back-three

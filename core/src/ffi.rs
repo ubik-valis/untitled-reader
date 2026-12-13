@@ -165,6 +165,25 @@ pub unsafe extern "C" fn rc_book_total_progression(book: *const Book, spine_inde
     guard(0.0, || unsafe { book.as_ref() }.map_or(0.0, |b| b.total_progression(spine_index as usize, progression)))
 }
 
+/// The status line for a place in the book, as JSON `{"chapter":…,"status":…}`; `page` counts
+/// from 0 within the chapter, `progression` is how far into the chapter (0 to 1).
+///
+/// # Safety
+/// `book` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_status_json(book: *const Book, spine_index: u32, page: i64, pages: i64, progression: f64) -> *mut c_char {
+    guard(ptr::null_mut(), || match unsafe { book.as_ref() } {
+        Some(b) => string_out(b.status_json(spine_index as usize, page, pages, progression)),
+        None => ptr::null_mut(),
+    })
+}
+
+/// All themes with their names and colours, as JSON (see `crate::style::themes_json`).
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_themes_json() -> *mut c_char {
+    guard(ptr::null_mut(), || string_out(crate::style::themes_json()))
+}
+
 /// # Safety
 /// `bytes` must come from `rc_book_resource` and be freed once.
 #[unsafe(no_mangle)]

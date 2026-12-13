@@ -81,10 +81,49 @@ final class CoreBook: @unchecked Sendable {
         rc_book_total_progression(handle, UInt32(max(0, spine)), progression)
     }
 
+    /// The status line for a place: the chapter's title and "Page 4 of 54 · 27%" (the same
+    /// wording on every platform; it comes from the core).
+    func status(spine: Int, page: Int, pages: Int, progression: Double) -> BookStatus {
+        guard let json = rc_book_status_json(handle, UInt32(max(0, spine)), Int64(page), Int64(pages), progression) else {
+            return BookStatus(chapter: "", status: "")
+        }
+        defer { rc_string_free(json) }
+        return (try? JSONDecoder().decode(BookStatus.self, from: Data(String(cString: json).utf8))) ?? BookStatus(chapter: "", status: "")
+    }
+
     /// The spine index for a path inside the book (fragment ignored).
     func spineIndex(of href: String) -> Int? {
         let path = href.split(separator: "#", maxSplits: 1).first.map(String.init) ?? href
         return info.spine.firstIndex { $0.href == path }
+    }
+}
+
+struct BookStatus: Decodable, Equatable, Sendable {
+    let chapter: String
+    let status: String
+}
+
+/// A theme's name and colours, from the core (`design/STYLE.md`), so every platform matches.
+struct ThemeStyle: Decodable, Sendable {
+    let key: String
+    let label: String
+    let background: String
+    let text: String
+    let secondary: String
+    let link: String
+    let accent: String
+    let bar: String
+
+    static let all: [ThemeStyle] = {
+        guard let json = rc_themes_json() else { return [] }
+        defer { rc_string_free(json) }
+        return (try? JSONDecoder().decode([ThemeStyle].self, from: Data(String(cString: json).utf8))) ?? []
+    }()
+
+    static func of(_ theme: ReadingSettings.Theme) -> ThemeStyle {
+        all.first { $0.key == theme.rawValue }
+            ?? ThemeStyle(key: "paper", label: "Paper", background: "#ffffff", text: "#1a1a1a", secondary: "#5c5c5c",
+                          link: "#1d4f91", accent: "#b0532b", bar: "#f2f2f2")
     }
 }
 

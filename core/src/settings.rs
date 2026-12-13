@@ -46,12 +46,8 @@ impl Theme {
         }
     }
     fn colors(self) -> (&'static str, &'static str, &'static str) {
-        // (background, text, links). Contrast of text on background ≥ 7:1 in every theme.
-        match self {
-            Theme::Paper => ("#ffffff", "#1a1a1a", "#1d4f91"),
-            Theme::Sepia => ("#f4ecd8", "#3b2f22", "#6b3d12"),
-            Theme::Night => ("#000000", "#c8c8c8", "#8fb3e8"),
-        }
+        let p = self.palette();
+        (p.background, p.text, p.link)
     }
 }
 

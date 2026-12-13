@@ -172,3 +172,24 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_totalProgression(
 ) -> jdouble {
     guard(0.0, || unsafe { book(handle) }.map_or(0.0, |b| b.total_progression(spine_index.max(0) as usize, progression)))
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_statusJson(
+    env: *mut JNIEnv,
+    _: jclass,
+    handle: jlong,
+    spine_index: jint,
+    page: jint,
+    pages: jint,
+    progression: jdouble,
+) -> jstring {
+    guard(ptr::null_mut(), || match unsafe { book(handle) } {
+        Some(b) => unsafe { new_string(env, &b.status_json(spine_index.max(0) as usize, page as i64, pages as i64, progression)) },
+        None => ptr::null_mut(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_themesJson(env: *mut JNIEnv, _: jclass) -> jstring {
+    guard(ptr::null_mut(), || unsafe { new_string(env, &crate::style::themes_json()) })
+}

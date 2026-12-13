@@ -19,4 +19,10 @@ object Core {
     external fun resource(handle: Long, path: String, mimeOut: Array<String?>): ByteArray?
     external fun setSettings(handle: Long, settings: String)
     external fun totalProgression(handle: Long, spineIndex: Int, progression: Double): Double
+
+    /** The status line as JSON {"chapter":…,"status":"Page 4 of 54 · 27%"}; [page] counts from 0. */
+    external fun statusJson(handle: Long, spineIndex: Int, page: Int, pages: Int, progression: Double): String?
+
+    /** All themes with their names and colours, as JSON (design/STYLE.md). */
+    external fun themesJson(): String?
 }

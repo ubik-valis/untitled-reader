@@ -47,6 +47,12 @@ class Book private constructor(private var handle: Long) : Closeable {
         return spine.indexOf(path).takeIf { it >= 0 }
     }
 
+    /** The chapter's title and the status line ("Page 4 of 54 · 27%"), from the core. */
+    fun status(spineIndex: Int, page: Int, pages: Int, progression: Double): Pair<String, String> {
+        val j = JSONObject(Core.statusJson(handle, spineIndex, page, pages, progression) ?: "{}")
+        return j.optString("chapter") to j.optString("status")
+    }
+
     override fun close() {
         if (handle != 0L) Core.free(handle)
         handle = 0
@@ -66,11 +72,32 @@ class Book private constructor(private var handle: Long) : Closeable {
 
 /** How pages look; the same keys and limits as core/src/settings.rs. */
 data class ReadingSettings(val fontSize: Int = 19, val theme: Theme = Theme.PAPER) {
-    enum class Theme(val key: String, val background: Int, val foreground: Int) {
-        PAPER("paper", 0xFFFFFFFF.toInt(), 0xFF5C5C5C.toInt()),
-        SEPIA("sepia", 0xFFF4ECD8.toInt(), 0xFF66543F.toInt()),
-        NIGHT("night", 0xFF000000.toInt(), 0xFF9E9E9E.toInt()),
-    }
+    enum class Theme(val key: String) { PAPER("paper"), SEPIA("sepia"), NIGHT("night") }
 
     val coreString get() = "font_size=$fontSize;theme=${theme.key}"
+}
+
+/** A theme's name and colours, from the core, so every platform looks the same (design/STYLE.md). */
+data class ThemeStyle(
+    val key: String,
+    val label: String,
+    val background: Int,
+    val text: Int,
+    val secondary: Int,
+    val link: Int,
+    val accent: Int,
+    val bar: Int,
+) {
+    companion object {
+        private val all: List<ThemeStyle> by lazy {
+            val a = JSONArray(Core.themesJson() ?: "[]")
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                fun c(k: String) = android.graphics.Color.parseColor(o.getString(k))
+                ThemeStyle(o.getString("key"), o.getString("label"), c("background"), c("text"), c("secondary"), c("link"), c("accent"), c("bar"))
+            }
+        }
+
+        fun of(theme: ReadingSettings.Theme): ThemeStyle = all.firstOrNull { it.key == theme.key } ?: all.first()
+    }
 }

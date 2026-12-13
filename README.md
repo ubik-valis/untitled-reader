@@ -48,37 +48,43 @@
 
 Get the latest test build from the **[Releases page](https://github.com/ubik-valis/untitled-reader/releases)**.
 
-| Platform | File | Requires |
-|---|---|---|
-| **macOS** (Apple silicon and Intel) | `UntitledReader-…-macOS-universal.zip` | macOS 26 |
-| **Windows** (x64) | `UntitledReader-…-windows-x64.zip` | Windows 10 1809 or later, with WebView2 (included in Windows 11) |
-| **Windows** (Arm) | `UntitledReader-…-windows-arm64.zip` | Windows 11 on Arm |
-| **Linux** (x86_64, aarch64) | `UntitledReader-…-linux-….tar.gz` | GTK 4 and WebKitGTK 6.0 |
-| **Android** | `UntitledReader-…-android-test.apk` | Android 10 or later |
-| **iPhone, iPad** | Not available as a download | Apple allows these only through TestFlight or the App Store |
+| Platform | Installer | Also available | Requires |
+|---|---|---|---|
+| **macOS** (Apple silicon and Intel) | `UntitledReader-…-macOS.pkg` | `…-macOS-universal.zip` | macOS 26 |
+| **Windows** (x64) | `UntitledReader-…-windows-x64-setup.exe` | `…-windows-x64.zip` | Windows 10 1809 or later, with WebView2 (included in Windows 11) |
+| **Windows** (Arm) | `UntitledReader-…-windows-arm64-setup.exe` | `…-windows-arm64.zip` | Windows 11 on Arm |
+| **Debian, Ubuntu** (x86_64, aarch64) | `UntitledReader-…-linux-….deb` | `…-linux-….tar.gz` | Debian 13 or Ubuntu 24.04 and later |
+| **Fedora, openSUSE** (x86_64, aarch64) | `UntitledReader-…-linux-….rpm` | `…-linux-….tar.gz` | Fedora 40 or later |
+| **Android** | `UntitledReader-…-android-test.apk` | | Android 10 or later |
+| **iPhone, iPad** | Not available as a download | | Apple allows these only through TestFlight or the App Store |
 
-The test builds are **not signed** yet, so your system warns you before the first launch:
+Each installer shows its progress: the Windows setup and the macOS Installer have a progress
+bar, and the Linux packages install through your software app (or `sudo apt install ./….deb`,
+`sudo dnf install ./….rpm`). The test builds are **not signed** yet, so your system warns you
+before the first launch:
 
 <details>
 <summary><b>macOS</b>: "cannot be opened because the developer cannot be verified"</summary>
 
-Unzip the file and move **UntitledReader** to Applications. Open it once. When macOS refuses,
-go to **System Settings → Privacy & Security** and click **Open Anyway**.
+Open the `.pkg`. When macOS refuses, go to **System Settings → Privacy & Security** and click
+**Open Anyway**, then follow the installer. Open the app once the same way. (Or unzip the
+`.zip` and move **UntitledReader** to Applications.)
 </details>
 
 <details>
 <summary><b>Windows</b>: "Windows protected your PC"</summary>
 
-Unzip the folder and run `UntitledReader.exe`. When SmartScreen appears, click
-**More info → Run anyway**.
+Run the `setup.exe` and click **More info → Run anyway**. It installs for your user only, adds
+a Start menu entry and can be removed in **Settings → Apps**. Your books stay in
+`%LOCALAPPDATA%\UntitledReader`. (Or unzip the `.zip` and run `UntitledReader.exe`.)
 </details>
 
 <details>
 <summary><b>Linux</b></summary>
 
-Install GTK 4 and WebKitGTK 6.0 from your distribution, unpack the archive and run
-`bin/untitled-reader`. `INSTALL.md` in the archive has the commands for Debian, Ubuntu, Fedora
-and Arch Linux.
+Install the `.deb` or `.rpm`; it pulls in GTK 4 and WebKitGTK 6.0. On Ubuntu the `.deb` also
+adds a small AppArmor rule so the page engine can keep each book in its sandbox. With the
+`.tar.gz`, follow `INSTALL.md` in the archive.
 </details>
 
 <details>
@@ -136,7 +142,8 @@ apple/       SwiftUI app for iOS, iPadOS and macOS (XcodeGen project)
 android/     Android app (Gradle)
 windows/     WinUI 3 app and its tests (.NET)
 linux/       GTK 4 app (Rust)
-design/      App icon source (Icon Composer) and renders
+design/      App icon source (Icon Composer), renders and the style guide (STYLE.md)
+packaging/   Installers: Windows (Inno Setup), macOS (.pkg), Linux (.deb, .rpm)
 samples/     Made-up test book
 scripts/     Build, icon and licence-check scripts
 ```

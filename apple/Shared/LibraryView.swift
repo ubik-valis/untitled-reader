@@ -75,6 +75,7 @@ struct LibraryView: View {
     @State private var library = Library()
     @State private var importing = false
     @State private var open: ReaderModel?
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         NavigationStack {
@@ -90,7 +91,7 @@ struct LibraryView: View {
                     ContentUnavailableView {
                         Label("No Books Yet", systemImage: "books.vertical")
                     } description: {
-                        Text("Import an EPUB, or open the sample book.")
+                        Text("Import an EPUB, or add the sample book.")
                     } actions: {
                         Button("Add Sample Book") { library.addSample() }
                     }
@@ -99,7 +100,10 @@ struct LibraryView: View {
             .navigationTitle("Library")
             .toolbar {
                 ToolbarItem {
-                    Button("Import EPUB…", systemImage: "plus") { importing = true }
+                    Menu("Add Books", systemImage: "plus") {
+                        Button("Import EPUB…", systemImage: "square.and.arrow.down") { importing = true }
+                        Button("Add Sample Book", systemImage: "book") { library.addSample() }
+                    }
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "epub") ?? .data],
@@ -116,6 +120,8 @@ struct LibraryView: View {
                 Text(library.error ?? "")
             }
         }
+        // The accent of the Paper theme in light mode, of the Night theme in dark mode.
+        .tint(Color(hex: ThemeStyle.of(colorScheme == .dark ? .night : .paper).accent))
     }
 
     private func openBook(_ entry: Library.Entry) {

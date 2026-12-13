@@ -36,8 +36,12 @@ struct Ui {
     stack: gtk::Stack,
     list: gtk::ListBox,
     web: webkit::WebView,
-    footer: gtk::Label,
+    chapter: gtk::Label,
+    status: gtk::Label,
     reader_bar: gtk::Box,
+    contents: gtk::Button,
+    bottom_bar: gtk::Box,
+    theme_buttons: Vec<(state::Theme, gtk::ToggleButton)>,
     library_bar: gtk::Box,
     css: gtk::CssProvider,
 }
@@ -68,21 +72,46 @@ fn build(app: &gtk::Application) {
     library_bar.append(&sample);
     header.pack_start(&library_bar);
 
+    // Top bar (in the window's title bar on desktop): Library, the title, Contents.
     let reader_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let back = button("go-previous-symbolic", "Library");
-    let contents = button("view-list-symbolic", "Contents");
-    let smaller = gtk::Button::with_label("A−");
-    smaller.set_tooltip_text(Some("Smaller text"));
-    smaller.update_property(&[gtk::accessible::Property::Label("Smaller text")]);
-    let larger = gtk::Button::with_label("A+");
-    larger.set_tooltip_text(Some("Larger text"));
-    larger.update_property(&[gtk::accessible::Property::Label("Larger text")]);
-    let theme = button("weather-clear-night-symbolic", "Next theme");
-    for b in [&back, &contents, &smaller, &larger, &theme] {
-        reader_bar.append(b);
-    }
+    reader_bar.append(&back);
     reader_bar.set_visible(false);
     header.pack_start(&reader_bar);
+    let contents = button("view-list-symbolic", "Contents");
+    contents.set_visible(false);
+    header.pack_end(&contents);
+
+    // Bottom bar, shown on a tap in the middle of the page: previous page, smaller text, the
+    // three themes, larger text, next page (design/STYLE.md).
+    let bottom_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    bottom_bar.add_css_class("reader-bar");
+    bottom_bar.set_halign(gtk::Align::Fill);
+    bottom_bar.set_valign(gtk::Align::End);
+    let inner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    inner.set_halign(gtk::Align::Center);
+    inner.set_hexpand(true);
+    let previous = text_button("‹", "Previous page");
+    let smaller = text_button("A−", "Smaller text");
+    let larger = text_button("A+", "Larger text");
+    let next = text_button("›", "Next page");
+    let themes = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+    themes.update_property(&[gtk::accessible::Property::Label("Theme")]);
+    let mut theme_buttons = Vec::new();
+    for t in state::Theme::ALL {
+        let b = gtk::ToggleButton::with_label(reader_core::Theme::parse(t.key()).label());
+        b.add_css_class("theme");
+        if let Some((_, first)) = theme_buttons.first() {
+            b.set_group(Some(first));
+        }
+        themes.append(&b);
+        theme_buttons.push((t, b));
+    }
+    for w in [previous.upcast_ref::<gtk::Widget>(), smaller.upcast_ref(), themes.upcast_ref(), larger.upcast_ref(), next.upcast_ref()] {
+        inner.append(w);
+    }
+    bottom_bar.append(&inner);
+    bottom_bar.set_visible(false);
 
     let list = gtk::ListBox::new();
     list.set_placeholder(Some(&gtk::Label::new(Some("No books yet. Import an EPUB, or add the sample book."))));
@@ -90,13 +119,24 @@ fn build(app: &gtk::Application) {
 
     let web = make_web_view();
     web.set_vexpand(true);
-    let footer = gtk::Label::new(None);
-    footer.set_xalign(0.0);
-    footer.add_css_class("reader-footer");
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&web));
+    overlay.add_overlay(&bottom_bar);
+    overlay.set_vexpand(true);
+    // Status line: chapter on the left, "Page 4 of 54 · 27%" on the right.
+    let chapter = gtk::Label::new(None);
+    chapter.set_xalign(0.0);
+    chapter.set_hexpand(true);
+    chapter.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    let status = gtk::Label::new(None);
+    let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    status_row.add_css_class("reader-status");
+    status_row.append(&chapter);
+    status_row.append(&status);
     let reading = gtk::Box::new(gtk::Orientation::Vertical, 0);
     reading.add_css_class("reader-page");
-    reading.append(&web);
-    reading.append(&footer);
+    reading.append(&overlay);
+    reading.append(&status_row);
 
     let stack = gtk::Stack::new();
     stack.add_named(&scroller, Some("library"));
@@ -107,7 +147,7 @@ fn build(app: &gtk::Application) {
     gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     let shared: Shared = Rc::new((
-        Ui { window: window.clone(), stack, list, web: web.clone(), footer, reader_bar, library_bar, css },
+        Ui { window: window.clone(), stack, list, web: web.clone(), chapter, status, reader_bar, contents: contents.clone(), bottom_bar, theme_buttons, library_bar, css },
         RefCell::new(Reader { book: None, book_id: String::new(), spine: 0, page: 0, pages: 1, progression: 0.0, state: State::load() }),
     ));
 
@@ -137,7 +177,17 @@ fn build(app: &gtk::Application) {
     let s = shared.clone();
     larger.connect_clicked(move |_| change(&s, |st| st.font_size = (st.font_size + 1).min(40)));
     let s = shared.clone();
-    theme.connect_clicked(move |_| change(&s, |st| st.theme = st.theme.next()));
+    previous.connect_clicked(move |_| s.0.web.evaluate_javascript("reader.prev()", None, None, gio::Cancellable::NONE, |_| {}));
+    let s = shared.clone();
+    next.connect_clicked(move |_| s.0.web.evaluate_javascript("reader.next()", None, None, gio::Cancellable::NONE, |_| {}));
+    for (t, b) in &shared.0.theme_buttons {
+        let (s, t) = (shared.clone(), *t);
+        b.connect_toggled(move |b| {
+            if b.is_active() && s.1.borrow().state.theme != t {
+                change(&s, |st| st.theme = t);
+            }
+        });
+    }
 
     let s = shared.clone();
     window.connect_close_request(move |_| {
@@ -148,6 +198,13 @@ fn build(app: &gtk::Application) {
     apply_colors(&shared);
     reload(&shared);
     window.present();
+}
+
+fn text_button(text: &str, label: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(text);
+    b.set_tooltip_text(Some(label));
+    b.update_property(&[gtk::accessible::Property::Label(label)]);
+    b
 }
 
 fn button(icon: &str, label: &str) -> gtk::Button {
@@ -337,6 +394,7 @@ fn open_book(shared: &Shared, path: &Path) {
     shared.0.stack.set_visible_child_name("reader");
     shared.0.library_bar.set_visible(false);
     shared.0.reader_bar.set_visible(true);
+    shared.0.contents.set_visible(true);
     load(shared, spine.min(book.meta.spine.len().saturating_sub(1)), &format!("rp={progression}"));
     eprintln!("opened in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
 }
@@ -351,6 +409,8 @@ fn close_book(shared: &Shared) {
     shared.0.window.set_title(Some("Untitled Reader"));
     shared.0.stack.set_visible_child_name("library");
     shared.0.reader_bar.set_visible(false);
+    shared.0.contents.set_visible(false);
+    shared.0.bottom_bar.set_visible(false);
     shared.0.library_bar.set_visible(true);
 }
 
@@ -386,13 +446,31 @@ fn change(shared: &Shared, f: impl FnOnce(&mut State)) {
     shared.0.web.evaluate_javascript("reader.restyle()", None, None, gio::Cancellable::NONE, |_| {});
 }
 
+/// The theme's colours come from the core, like on every other platform (design/STYLE.md).
 fn apply_colors(shared: &Shared) {
-    let (bg, fg) = shared.1.borrow().state.theme.colors();
+    let theme = shared.1.borrow().state.theme;
+    let p = reader_core::Theme::parse(theme.key()).palette();
+    let light = reader_core::Theme::Paper.palette().accent;
     shared.0.css.load_from_string(&format!(
-        ".reader-page {{ background: {bg}; }} .reader-footer {{ color: {fg}; font-size: 0.8em; padding: 4px 24px 8px 24px; }}"
+        "@define-color accent_bg_color {light}; @define-color accent_color {light};\
+         .reader-page {{ background: {bg}; }}\
+         .reader-status {{ color: {sec}; background: {bg}; font-size: 0.8em; padding: 4px 24px 8px 24px; }}\
+         .reader-bar {{ background: {bar}; padding: 6px 8px 10px 8px; }}\
+         .reader-bar button {{ color: {accent}; background: none; border: none; box-shadow: none; min-width: 40px; }}\
+         .reader-bar button.theme {{ border-radius: 14px; padding-left: 14px; padding-right: 14px; }}\
+         .reader-bar button.theme:checked {{ background: {accent}; color: {bar}; }}",
+        bg = p.background,
+        sec = p.secondary,
+        bar = p.bar,
+        accent = p.accent,
     ));
-    if let Ok(rgba) = gtk::gdk::RGBA::parse(bg) {
+    if let Ok(rgba) = gtk::gdk::RGBA::parse(p.background) {
         shared.0.web.set_background_color(&rgba);
+    }
+    for (t, b) in &shared.0.theme_buttons {
+        if *t == theme && !b.is_active() {
+            b.set_active(true);
+        }
     }
 }
 
@@ -439,9 +517,11 @@ fn handle(shared: &Shared, m: Message) {
                 let (id, spine, p) = (r.book_id.clone(), r.spine, r.progression);
                 r.state.positions.insert(id, (spine, p));
                 let total = r.book.as_ref().map(|b| b.total_progression(spine, p)).unwrap_or(0.0);
-                format!("Page {} of {}   {:.0} %", r.page + 1, r.pages, total * 100.0)
+                let chapter = r.book.as_ref().map(|b| b.chapter_title(spine)).unwrap_or_default();
+                (chapter, reader_core::style::status_line(r.page, r.pages, total))
             };
-            shared.0.footer.set_text(&text);
+            shared.0.chapter.set_text(&text.0);
+            shared.0.status.set_text(&text.1);
         }
         "boundary" => {
             let (spine, count) = {
@@ -457,7 +537,7 @@ fn handle(shared: &Shared, m: Message) {
             }
         }
         "menu" => {
-            let bar = &shared.0.reader_bar;
+            let bar = &shared.0.bottom_bar;
             bar.set_visible(!bar.is_visible());
         }
         "link" => {

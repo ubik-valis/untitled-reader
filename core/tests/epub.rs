@@ -146,3 +146,12 @@ fn progression_through_the_whole_book() {
     assert!((mid - 0.5).abs() < 0.05, "{mid}");
     assert!((book.total_progression(3, 1.0) - 1.0).abs() < 1e-9);
 }
+
+#[test]
+fn status_line_names_the_chapter() {
+    let book = Book::open_bytes(novel("x", 4, 4000), ORIGIN).unwrap();
+    assert_eq!(book.chapter_title(1), "Chapter 2");
+    assert_eq!(book.chapter_title(99), "Chapter 4");
+    let s = book.status_json(2, 3, 12, 0.0);
+    assert!(s.starts_with("{\"chapter\":\"Chapter 3\",\"status\":\"Page 4 of 12 · 50%\""), "{s}");
+}

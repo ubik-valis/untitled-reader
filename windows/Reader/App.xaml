@@ -7,6 +7,27 @@
             <ResourceDictionary.MergedDictionaries>
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
+            <!-- The shared accent (design/STYLE.md): terracotta from the app icon. -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Light">
+                    <Color x:Key="SystemAccentColor">#B0532B</Color>
+                    <Color x:Key="SystemAccentColorLight1">#C0643B</Color>
+                    <Color x:Key="SystemAccentColorLight2">#D07A50</Color>
+                    <Color x:Key="SystemAccentColorLight3">#E09572</Color>
+                    <Color x:Key="SystemAccentColorDark1">#9A4722</Color>
+                    <Color x:Key="SystemAccentColorDark2">#843C1C</Color>
+                    <Color x:Key="SystemAccentColorDark3">#6E3217</Color>
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Dark">
+                    <Color x:Key="SystemAccentColor">#E18154</Color>
+                    <Color x:Key="SystemAccentColorLight1">#E8946C</Color>
+                    <Color x:Key="SystemAccentColorLight2">#EEA886</Color>
+                    <Color x:Key="SystemAccentColorLight3">#F4BEA2</Color>
+                    <Color x:Key="SystemAccentColorDark1">#C96E43</Color>
+                    <Color x:Key="SystemAccentColorDark2">#B05B33</Color>
+                    <Color x:Key="SystemAccentColorDark3">#954A27</Color>
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
         </ResourceDictionary>
     </Application.Resources>
 </Application>

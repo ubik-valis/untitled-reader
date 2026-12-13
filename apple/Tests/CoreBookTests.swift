@@ -27,6 +27,15 @@ import Testing
         #expect(book.resource(path: "/not/in/the/book.xhtml") == nil)
     }
 
+    @Test func statusLineAndThemesComeFromTheCore() throws {
+        let book = try sample()
+        let s = book.status(spine: 1, page: 3, pages: 12, progression: 0.5)
+        #expect(s.chapter == "Chapter 2")
+        #expect(s.status.hasPrefix("Page 4 of 12 · "))
+        #expect(ThemeStyle.all.map(\.label) == ["Paper", "Sepia", "Night"])
+        #expect(ThemeStyle.of(.night).accent == "#e18154")
+    }
+
     @Test func settingsChangeTheStyleSheet() throws {
         let book = try sample()
         book.apply(ReadingSettings(fontSize: 25, theme: .night))

@@ -13,12 +13,13 @@ pub mod ffi;
 #[cfg(feature = "jni")]
 mod jni;
 pub mod json;
+pub mod style;
 mod paths;
 mod rewrite;
 mod settings;
 
 pub use epub::{Book, Metadata, SpineItem, TocEntry};
-pub use settings::Settings;
+pub use settings::{Settings, Theme};
 
 use std::fmt;
 

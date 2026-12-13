@@ -44,6 +44,14 @@ void rc_book_set_settings(const RcBook *book, const char *settings);
 /* How far through the whole book a place is, 0 to 1. */
 double rc_book_total_progression(const RcBook *book, uint32_t spine_index, double progression);
 
+/* The status line for a place, as JSON {"chapter":...,"status":"Page 4 of 54 · 27%"}.
+   page counts from 0 within the chapter; progression is how far into the chapter, 0 to 1.
+   Free with rc_string_free. */
+char *rc_book_status_json(const RcBook *book, uint32_t spine_index, int64_t page, int64_t pages, double progression);
+
+/* All themes with their names and colours, as JSON. Free with rc_string_free. */
+char *rc_themes_json(void);
+
 void rc_bytes_free(RcBytes bytes);
 void rc_string_free(char *s);
 

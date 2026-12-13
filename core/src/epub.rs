@@ -273,6 +273,40 @@ impl Book {
         Ok((bytes, mime))
     }
 
+    /// The title of the chapter a spine item belongs to: its own entry in the contents, or the
+    /// nearest earlier one (a chapter split over several files). Empty when there is none.
+    pub fn chapter_title(&self, spine_index: usize) -> String {
+        fn walk<'a>(list: &'a [TocEntry], out: &mut Vec<&'a TocEntry>) {
+            for e in list {
+                out.push(e);
+                walk(&e.children, out);
+            }
+        }
+        let mut flat = Vec::new();
+        walk(&self.meta.toc, &mut flat);
+        if self.meta.spine.is_empty() {
+            return String::new();
+        }
+        for i in (0..=spine_index.min(self.meta.spine.len() - 1)).rev() {
+            let href = self.meta.spine[i].href.as_str();
+            if let Some(e) = flat.iter().find(|e| e.href.split('#').next() == Some(href)) {
+                return e.title.trim().to_string();
+            }
+        }
+        String::new()
+    }
+
+    /// What the status line under the page shows, as JSON: `{"chapter":…,"status":…}`.
+    pub fn status_json(&self, spine_index: usize, page: i64, pages: i64, progression: f64) -> String {
+        let total = self.total_progression(spine_index, progression);
+        let mut out = String::from("{\"chapter\":");
+        crate::json::string(&mut out, &self.chapter_title(spine_index));
+        out.push_str(",\"status\":");
+        crate::json::string(&mut out, &crate::style::status_line(page, pages, total));
+        out.push('}');
+        out
+    }
+
     /// Where a spine item is in the whole book, from 0 to 1, given how far into it the reader is.
     pub fn total_progression(&self, spine_index: usize, progression: f64) -> f64 {
         let sizes: Vec<u64> = self.meta.spine.iter().map(|s| s.size.max(1)).collect();

@@ -20,3 +20,12 @@ Newest first. Not legal advice.
 | Downloads | GitHub pre-releases with **unsigned** test builds for macOS, Windows, Linux and Android (debug-signed APK). No iOS download. | Product liability (ProdHaftG from 09.12.2026), CRA | Marked as test builds; checksums published. Signing comes with the store releases. |
 | Impressum and privacy policy | Not part of this repository yet. | § 5 DDG, DSGVO | Needed before any store release; owner to provide. |
 | Private code | Nothing from the owner's other, private projects is included. | Owner instruction | Checked with a text search before publishing. |
+
+## 2026-12-13: Installers and shared style
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Windows installer | Built with Inno Setup 6 (its own free licence, allows commercial use; only the installer stub ships inside our setup file). Installs for the current user without admin rights; books and settings are kept on uninstall. | Licences, product liability | Build tool only; no code of ours is affected. Unsigned until code signing exists. |
+| macOS installer | `.pkg` built with Apple's `pkgbuild` / `productbuild`; shows the Apache-2.0 licence, installs into Applications. | Apple tools | Unsigned and not notarised until a Developer ID exists. |
+| Linux packages | `.deb` and `.rpm`. The `.deb` adds one AppArmor rule (`/etc/apparmor.d/untitled-reader`) that lets only this program start WebKitGTK's sandbox on Ubuntu 24.04+; the archive has `allow-sandbox.sh` for the same. | Security | Narrow rule for one path instead of switching the sandbox off. Users are told what it does and how to undo it. |
+| Style | Colours, theme names and the status line now come from the core (`design/STYLE.md`); all text colours meet WCAG AA (body text 7:1), checked by a test. | Accessibility (BFSG spirit) | Done. |

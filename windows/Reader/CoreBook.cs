@@ -28,6 +28,9 @@ internal static partial class Native
     internal static partial void SetSettings(IntPtr book, string settings);
     [LibraryImport(Lib, EntryPoint = "rc_book_total_progression")]
     internal static partial double TotalProgression(IntPtr book, uint spineIndex, double progression);
+    [LibraryImport(Lib, EntryPoint = "rc_book_status_json")]
+    internal static partial IntPtr StatusJson(IntPtr book, uint spineIndex, long page, long pages, double progression);
+    [LibraryImport(Lib, EntryPoint = "rc_themes_json")] internal static partial IntPtr ThemesJson();
     [LibraryImport(Lib, EntryPoint = "rc_bytes_free")] internal static partial void BytesFree(RcBytes bytes);
     [LibraryImport(Lib, EntryPoint = "rc_string_free")] internal static partial void StringFree(IntPtr s);
 }
@@ -99,6 +102,20 @@ public sealed class CoreBook : IDisposable
     public double TotalProgression(int spine, double progression) =>
         Native.TotalProgression(handle, (uint)Math.Max(0, spine), progression);
 
+    /// <summary>The chapter's title and the status line ("Page 4 of 54 · 27%"), from the core.</summary>
+    public (string Chapter, string Status) Status(int spine, int page, int pages, double progression)
+    {
+        var p = Native.StatusJson(handle, (uint)Math.Max(0, spine), page, pages, progression);
+        if (p == IntPtr.Zero) return ("", "");
+        try
+        {
+            using var doc = JsonDocument.Parse(Marshal.PtrToStringUTF8(p) ?? "{}");
+            var r = doc.RootElement;
+            return (r.GetProperty("chapter").GetString() ?? "", r.GetProperty("status").GetString() ?? "");
+        }
+        finally { Native.StringFree(p); }
+    }
+
     public int? SpineIndex(string href)
     {
         var path = href.Split('#')[0];
@@ -119,4 +136,34 @@ public enum Theme { Paper, Sepia, Night }
 public sealed record ReadingSettings(int FontSize = 19, Theme Theme = Theme.Paper)
 {
     public string CoreString => $"font_size={FontSize};theme={Theme.ToString().ToLowerInvariant()}";
+}
+
+/// <summary>A theme's name and colours, from the core, so every platform looks the same (design/STYLE.md).</summary>
+public sealed record ThemeStyle(string Key, string Label, string Background, string Text, string Secondary, string Link, string Accent, string Bar)
+{
+    public static readonly IReadOnlyList<ThemeStyle> All = Load();
+
+    private static List<ThemeStyle> Load()
+    {
+        var p = Native.ThemesJson();
+        if (p == IntPtr.Zero) return [];
+        try
+        {
+            using var doc = JsonDocument.Parse(Marshal.PtrToStringUTF8(p) ?? "[]");
+            return doc.RootElement.EnumerateArray().Select(e => new ThemeStyle(
+                e.GetProperty("key").GetString()!, e.GetProperty("label").GetString()!, e.GetProperty("background").GetString()!,
+                e.GetProperty("text").GetString()!, e.GetProperty("secondary").GetString()!, e.GetProperty("link").GetString()!,
+                e.GetProperty("accent").GetString()!, e.GetProperty("bar").GetString()!)).ToList();
+        }
+        finally { Native.StringFree(p); }
+    }
+
+    public static ThemeStyle Of(Theme t) => All.First(s => s.Key == t.ToString().ToLowerInvariant());
+
+    /// <summary>A colour from "#rrggbb".</summary>
+    public static Windows.UI.Color Color(string hex)
+    {
+        var v = Convert.ToUInt32(hex.TrimStart('#'), 16);
+        return Windows.UI.Color.FromArgb(255, (byte)(v >> 16), (byte)(v >> 8), (byte)v);
+    }
 }

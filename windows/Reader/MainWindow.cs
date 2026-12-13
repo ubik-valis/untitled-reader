@@ -24,8 +24,16 @@ public sealed class MainWindow : Window
 
     private readonly Grid reader = new() { Visibility = Visibility.Collapsed };
     private readonly WebView2 web = new();
-    private readonly TextBlock footer = new() { FontSize = 12, Margin = new Thickness(24, 4, 24, 8) };
-    private readonly StackPanel controls = new() { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(12), Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
+    // Status line: chapter on the left, "Page 4 of 54 · 27%" on the right (design/STYLE.md).
+    private readonly Grid statusRow = new() { Padding = new Thickness(24, 4, 24, 8) };
+    private readonly TextBlock chapterText = new() { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock statusText = new() { FontSize = 12 };
+    // Bars shown on a tap in the middle of the page.
+    private readonly Grid topBar = new() { Padding = new Thickness(8, 4, 8, 4), Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Top };
+    private readonly TextBlock titleText = new() { FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly StackPanel bottomBar = new() { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(8, 6, 8, 10), Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Bottom };
+    private readonly List<Button> barButtons = new();
+    private readonly List<(Theme Theme, Button Button)> themeButtons = new();
 
     private CoreBook? book;
     private string bookId = "";
@@ -45,7 +53,7 @@ public sealed class MainWindow : Window
         var heading = new TextBlock { Text = "Library", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 0, 24, 0) };
         var import = new Button { Content = "Import EPUB…" };
         import.Click += async (_, _) => await ImportAsync();
-        var sample = new Button { Content = "Add Sample Book" };
+        var sample = new Button { Content = "Add Sample Book", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
         sample.Click += (_, _) => AddSample();
         bar.Children.Add(heading);
         bar.Children.Add(import);
@@ -63,17 +71,48 @@ public sealed class MainWindow : Window
         reader.RowDefinitions.Add(new RowDefinition());
         reader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         reader.Children.Add(web);
-        Grid.SetRow(footer, 1);
-        reader.Children.Add(footer);
-        controls.Children.Add(MakeButton("Library", "Back to the library", CloseBook));
-        controls.Children.Add(MakeButton("Contents", "Table of contents", ShowContents));
-        controls.Children.Add(MakeButton("A−", "Smaller text", () => Change(state.Settings with { FontSize = Math.Max(12, state.Settings.FontSize - 1) })));
-        controls.Children.Add(MakeButton("A+", "Larger text", () => Change(state.Settings with { FontSize = Math.Min(40, state.Settings.FontSize + 1) })));
-        controls.Children.Add(MakeButton("Theme", "Next theme", () => Change(state.Settings with { Theme = (Theme)(((int)state.Settings.Theme + 1) % 3) })));
-        controls.Background = new SolidColorBrush(ColorHelper.FromArgb(235, 240, 240, 240));
-        controls.CornerRadius = new CornerRadius(8);
-        controls.Margin = new Thickness(0, 0, 0, 36);
-        reader.Children.Add(controls);
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition());
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(statusText, 1);
+        statusRow.Children.Add(chapterText);
+        statusRow.Children.Add(statusText);
+        Grid.SetRow(statusRow, 1);
+        reader.Children.Add(statusRow);
+
+        // Top bar: Library, the book's title, Contents.
+        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        topBar.ColumnDefinitions.Add(new ColumnDefinition());
+        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var back = BarButton("\u2039", "Library", CloseBook);
+        var toc = BarButton("\u2630", "Contents", ShowContents);
+        Grid.SetColumn(titleText, 1);
+        Grid.SetColumn(toc, 2);
+        topBar.Children.Add(back);
+        topBar.Children.Add(titleText);
+        topBar.Children.Add(toc);
+        reader.Children.Add(topBar);
+
+        // Bottom bar: previous page, smaller text, the three themes, larger text, next page.
+        bottomBar.Children.Add(BarButton("\u2039", "Previous page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.prev()")));
+        bottomBar.Children.Add(BarButton("A\u2212", "Smaller text", () => Change(state.Settings with { FontSize = Math.Max(12, state.Settings.FontSize - 1) })));
+        var themes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(themes, "Theme");
+        foreach (var t in Enum.GetValues<Theme>())
+        {
+            var b = new Button { Content = ThemeStyle.Of(t).Label, MinWidth = 72, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(0) };
+            b.Click += (_, _) => Change(state.Settings with { Theme = t });
+            themeButtons.Add((t, b));
+            themes.Children.Add(b);
+        }
+        bottomBar.Children.Add(themes);
+        bottomBar.Children.Add(BarButton("A+", "Larger text", () => Change(state.Settings with { FontSize = Math.Min(40, state.Settings.FontSize + 1) })));
+        bottomBar.Children.Add(BarButton("\u203A", "Next page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.next()")));
+        var bottomHost = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Collapsed };
+        bottomBar.HorizontalAlignment = HorizontalAlignment.Center;
+        bottomHost.Children.Add(bottomBar);
+        Grid.SetRow(bottomHost, 0);
+        reader.Children.Add(bottomHost);
+        bottomHostRef = bottomHost;
         reader.KeyDown += OnKey;
 
         var root = new Grid();
@@ -84,12 +123,23 @@ public sealed class MainWindow : Window
         Reload();
     }
 
-    private static Button MakeButton(string label, string name, Action action)
+    private Grid? bottomHostRef;
+
+    private Button BarButton(string label, string name, Action action)
     {
-        var b = new Button { Content = label };
+        var b = new Button { Content = label, FontSize = 18, MinWidth = 44, Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0) };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, name);
         b.Click += (_, _) => action();
+        barButtons.Add(b);
         return b;
+    }
+
+    private void ShowControls(bool show)
+    {
+        var v = show ? Visibility.Visible : Visibility.Collapsed;
+        topBar.Visibility = v;
+        if (bottomHostRef is not null) bottomHostRef.Visibility = v;
+        bottomBar.Visibility = v;
     }
 
     private static string Folder
@@ -172,6 +222,7 @@ public sealed class MainWindow : Window
         }
         opened.Restart();
         bookId = Path.GetFileName(path);
+        titleText.Text = book.Title;
         book.Apply(state.Settings);
         library.Visibility = Visibility.Collapsed;
         reader.Visibility = Visibility.Visible;
@@ -183,7 +234,7 @@ public sealed class MainWindow : Window
 
     private void CloseBook()
     {
-        controls.Visibility = Visibility.Collapsed;
+        ShowControls(false);
         reader.Visibility = Visibility.Collapsed;
         library.Visibility = Visibility.Visible;
         if (webReady) web.CoreWebView2.Navigate("about:blank");
@@ -266,15 +317,27 @@ public sealed class MainWindow : Window
 
     private void ApplyColors()
     {
-        var (bg, fg) = state.Settings.Theme switch
-        {
-            Theme.Sepia => (ColorHelper.FromArgb(255, 0xF4, 0xEC, 0xD8), ColorHelper.FromArgb(255, 0x66, 0x54, 0x3F)),
-            Theme.Night => (ColorHelper.FromArgb(255, 0, 0, 0), ColorHelper.FromArgb(255, 0x9E, 0x9E, 0x9E)),
-            _ => (ColorHelper.FromArgb(255, 255, 255, 255), ColorHelper.FromArgb(255, 0x5C, 0x5C, 0x5C)),
-        };
+        // The theme's colours come from the core (design/STYLE.md).
+        var style = ThemeStyle.Of(state.Settings.Theme);
+        var bg = ThemeStyle.Color(style.Background);
+        var accent = new SolidColorBrush(ThemeStyle.Color(style.Accent));
+        var bar = new SolidColorBrush(ThemeStyle.Color(style.Bar));
         reader.Background = new SolidColorBrush(bg);
         web.DefaultBackgroundColor = bg;
-        footer.Foreground = new SolidColorBrush(fg);
+        statusRow.Background = new SolidColorBrush(bg);
+        chapterText.Foreground = statusText.Foreground = new SolidColorBrush(ThemeStyle.Color(style.Secondary));
+        topBar.Background = bar;
+        if (bottomHostRef is not null) bottomHostRef.Background = bar;
+        titleText.Foreground = new SolidColorBrush(ThemeStyle.Color(style.Text));
+        foreach (var b in barButtons) b.Foreground = accent;
+        foreach (var (t, b) in themeButtons)
+        {
+            var selected = t == state.Settings.Theme;
+            b.Background = selected ? accent : new SolidColorBrush(Colors.Transparent);
+            b.Foreground = selected ? bar : accent;
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(b, selected ? "Selected" : "");
+        }
+        reader.RequestedTheme = state.Settings.Theme == Theme.Night ? ElementTheme.Dark : ElementTheme.Light;
     }
 
     private async void ShowContents()
@@ -287,7 +350,7 @@ public sealed class MainWindow : Window
         {
             var i = ((List<string>)list.ItemsSource).IndexOf((string)e.ClickedItem);
             dialog.Hide();
-            controls.Visibility = Visibility.Collapsed;
+            ShowControls(false);
             if (i >= 0) Go(book.Toc[i].Href);
         };
         await dialog.ShowAsync();
@@ -315,7 +378,7 @@ public sealed class MainWindow : Window
                 progression = m.progression ?? 0;
                 state.Positions[bookId] = new Position(spine, progression);
                 state.Save();
-                footer.Text = $"Page {page + 1} of {pages}   {book.TotalProgression(spine, progression):P0}";
+                (chapterText.Text, statusText.Text) = book.Status(spine, page, pages, progression);
                 if (m.type == "ready" && opened.IsRunning)
                 {
                     Debug.WriteLine($"first page after {opened.Elapsed.TotalMilliseconds:F1} ms");
@@ -327,7 +390,7 @@ public sealed class MainWindow : Window
                 else if (spine > 0) Load(spine - 1, "rp=end");
                 break;
             case "menu":
-                controls.Visibility = controls.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                ShowControls(topBar.Visibility != Visibility.Visible);
                 break;
             case "link":
                 if (m.href is not null) Go(m.href);

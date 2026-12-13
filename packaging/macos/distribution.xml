@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The macOS Installer package: shows the licence, then installs into Applications with a
+     progress bar. The version is filled in by build-pkg.sh. -->
+<installer-gui-script minSpecVersion="2">
+    <title>Untitled Reader</title>
+    <license file="LICENSE.txt"/>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <domains enable_localSystem="true"/>
+    <volume-check>
+        <allowed-os-versions><os-version min="26.0"/></allowed-os-versions>
+    </volume-check>
+    <choices-outline>
+        <line choice="app"/>
+    </choices-outline>
+    <choice id="app" title="Untitled Reader">
+        <pkg-ref id="com.ubik.untitledreader.mac"/>
+    </choice>
+    <pkg-ref id="com.ubik.untitledreader.mac" version="@VERSION@" onConclusion="none">app.pkg</pkg-ref>
+</installer-gui-script>

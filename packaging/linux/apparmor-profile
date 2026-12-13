@@ -1,0 +1,9 @@
+# Lets Untitled Reader's page engine (WebKitGTK) start the sandbox it keeps every book in.
+# Ubuntu 24.04 and later only allow that for programs with a rule like this one.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile untitled-reader /usr/bin/untitled-reader flags=(unconfined) {
+  userns,
+  include if exists <local/untitled-reader>
+}

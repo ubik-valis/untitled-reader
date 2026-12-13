@@ -5,7 +5,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -34,8 +33,14 @@ import java.io.ByteArrayInputStream
 class ReaderActivity : Activity() {
     private lateinit var book: Book
     private lateinit var web: WebView
-    private lateinit var footer: TextView
-    private lateinit var controls: LinearLayout
+    private lateinit var statusRow: LinearLayout
+    private lateinit var chapterView: TextView
+    private lateinit var statusView: TextView
+    private lateinit var topBar: LinearLayout
+    private lateinit var bottomBar: LinearLayout
+    private lateinit var titleView: TextView
+    private val barButtons = mutableListOf<Button>()
+    private val themeButtons = mutableListOf<Pair<ReadingSettings.Theme, Button>>()
     private var bookId = ""
     private var spine = 0
     private var page = 0
@@ -90,20 +95,28 @@ class ReaderActivity : Activity() {
                 }
             }
         }
-        footer = TextView(this).apply {
-            textSize = 11f
-            setPadding(48, 8, 48, 16)
+        // Status line: chapter on the left, "Page 4 of 54 · 27%" on the right (design/STYLE.md).
+        chapterView = TextView(this).apply { textSize = 12f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+        statusView = TextView(this).apply { textSize = 12f; maxLines = 1 }
+        statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(24), dp(4), dp(24), dp(8))
+            addView(chapterView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(statusView)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         }
-        controls = buildControls()
+        topBar = buildTopBar()
+        bottomBar = buildBottomBar()
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-            addView(footer)
+            addView(statusRow)
         }
         val root = FrameLayout(this).apply {
             fitsSystemWindows = true
             addView(column)
-            addView(controls, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
+            addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
+            addView(bottomBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         }
         setContentView(root)
         applyColors()
@@ -119,25 +132,76 @@ class ReaderActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun buildControls(): LinearLayout {
-        fun button(label: String, description: Int, action: () -> Unit) = Button(this).apply {
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun barButton(label: String, description: String, action: () -> Unit) =
+        Button(this, null, android.R.attr.borderlessButtonStyle).apply {
             text = label
-            contentDescription = getString(description)
+            textSize = 18f
+            isAllCaps = false
+            minWidth = dp(48)
+            minimumWidth = dp(48)
+            contentDescription = description
             setOnClickListener { action() }
+            barButtons += this
+        }
+
+    /** Library, the book's title, Contents. */
+    private fun buildTopBar(): LinearLayout {
+        titleView = TextView(this).apply {
+            text = book.title
+            textSize = 16f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            gravity = Gravity.CENTER
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+        }
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            addView(barButton("‹", getString(R.string.library)) { finish() })
+            addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(barButton("☰", getString(R.string.contents)) { showContents() })
+        }
+    }
+
+    /** Previous page, smaller text, the three themes, larger text, next page. */
+    private fun buildBottomBar(): LinearLayout {
+        val themes = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            contentDescription = getString(R.string.theme)
+            for (t in ReadingSettings.Theme.entries) {
+                val b = Button(this@ReaderActivity, null, android.R.attr.borderlessButtonStyle).apply {
+                    text = ThemeStyle.of(t).label
+                    textSize = 14f
+                    isAllCaps = false
+                    minWidth = dp(64)
+                    minimumWidth = dp(64)
+                    setOnClickListener { change(settings.copy(theme = t)) }
+                }
+                themeButtons += t to b
+                addView(b)
+            }
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             visibility = View.GONE
-            setBackgroundColor(Color.argb(235, 240, 240, 240))
-            addView(button("☰", R.string.contents) { showContents() })
-            addView(button("A−", R.string.smaller) { change(settings.copy(fontSize = (settings.fontSize - 1).coerceAtLeast(12))) })
-            addView(button("A+", R.string.larger) { change(settings.copy(fontSize = (settings.fontSize + 1).coerceAtMost(40))) })
-            addView(button("◐", R.string.theme) {
-                val all = ReadingSettings.Theme.entries
-                change(settings.copy(theme = all[(settings.theme.ordinal + 1) % all.size]))
-            })
+            setPadding(dp(4), dp(4), dp(4), dp(8))
+            addView(barButton("‹", getString(R.string.previous_page)) { web.evaluateJavascript("reader.prev()", null) })
+            addView(barButton("A−", getString(R.string.smaller)) { change(settings.copy(fontSize = (settings.fontSize - 1).coerceAtLeast(12))) })
+            addView(themes)
+            addView(barButton("A+", getString(R.string.larger)) { change(settings.copy(fontSize = (settings.fontSize + 1).coerceAtMost(40))) })
+            addView(barButton("›", getString(R.string.next_page)) { web.evaluateJavascript("reader.next()", null) })
         }
+    }
+
+    private fun showControls(show: Boolean) {
+        val v = if (show) View.VISIBLE else View.GONE
+        topBar.visibility = v
+        bottomBar.visibility = v
     }
 
     private fun change(new: ReadingSettings) {
@@ -149,18 +213,35 @@ class ReaderActivity : Activity() {
         web.evaluateJavascript("reader.restyle()", null)
     }
 
+    /** The theme's colours, from the core (design/STYLE.md). */
     private fun applyColors() {
-        window.decorView.setBackgroundColor(settings.theme.background)
-        web.setBackgroundColor(settings.theme.background)
-        footer.setBackgroundColor(settings.theme.background)
-        footer.setTextColor(settings.theme.foreground)
+        val style = ThemeStyle.of(settings.theme)
+        window.decorView.setBackgroundColor(style.background)
+        web.setBackgroundColor(style.background)
+        statusRow.setBackgroundColor(style.background)
+        chapterView.setTextColor(style.secondary)
+        statusView.setTextColor(style.secondary)
+        topBar.setBackgroundColor(style.bar)
+        bottomBar.setBackgroundColor(style.bar)
+        titleView.setTextColor(style.text)
+        barButtons.forEach { it.setTextColor(style.accent) }
+        for ((t, b) in themeButtons) {
+            val selected = t == settings.theme
+            b.isSelected = selected
+            b.setTextColor(if (selected) style.bar else style.accent)
+            b.background = if (selected) {
+                android.graphics.drawable.GradientDrawable().apply { setColor(style.accent); cornerRadius = dp(16).toFloat() }
+            } else {
+                null
+            }
+        }
     }
 
     private fun showContents() {
         val entries = book.toc
         AlertDialog.Builder(this).setTitle(R.string.contents)
             .setItems(entries.map { "  ".repeat(it.depth) + it.title }.toTypedArray()) { _, i ->
-                controls.visibility = View.GONE
+                showControls(false)
                 go(entries[i].href)
             }.show()
     }
@@ -177,8 +258,10 @@ class ReaderActivity : Activity() {
     }
 
     private fun updateFooter() {
-        val total = (book.totalProgression(spine, progression) * 100).toInt()
-        footer.text = "Page ${page + 1} of $pages  ·  $total %"
+        val (chapter, status) = book.status(spine, page, pages, progression)
+        chapterView.text = chapter
+        statusView.text = status
+        statusRow.contentDescription = "$chapter, $status"
     }
 
     /** Messages from the page script; see reader-js/reader.js. */
@@ -203,7 +286,7 @@ class ReaderActivity : Activity() {
             } else if (spine > 0) {
                 load(spine - 1, "rp=end")
             }
-            "menu" -> controls.visibility = if (controls.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+            "menu" -> showControls(topBar.visibility != View.VISIBLE)
             "link" -> go(m.optString("href"))
             "external" -> {
                 val uri = Uri.parse(m.optString("href"))

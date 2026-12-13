@@ -11,6 +11,8 @@ pub enum Theme {
 }
 
 impl Theme {
+    pub const ALL: [Theme; 3] = [Theme::Paper, Theme::Sepia, Theme::Night];
+
     pub fn key(self) -> &'static str {
         match self {
             Theme::Paper => "paper",
@@ -24,23 +26,6 @@ impl Theme {
             "sepia" => Theme::Sepia,
             "night" => Theme::Night,
             _ => Theme::Paper,
-        }
-    }
-
-    pub fn next(self) -> Theme {
-        match self {
-            Theme::Paper => Theme::Sepia,
-            Theme::Sepia => Theme::Night,
-            Theme::Night => Theme::Paper,
-        }
-    }
-
-    /// Background and footer text colours, matching the core's page colours.
-    pub fn colors(self) -> (&'static str, &'static str) {
-        match self {
-            Theme::Paper => ("#ffffff", "#5c5c5c"),
-            Theme::Sepia => ("#f4ecd8", "#66543f"),
-            Theme::Night => ("#000000", "#9e9e9e"),
         }
     }
 }

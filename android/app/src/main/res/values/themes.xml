@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The shared accent (design/STYLE.md): Paper accent in light mode, Night accent in dark mode. -->
+    <color name="accent">#B0532B</color>
+    <style name="Library" parent="@android:style/Theme.DeviceDefault.DayNight">
+        <item name="android:colorAccent">@color/accent</item>
+        <item name="android:colorPrimary">@color/accent</item>
+    </style>
+    <style name="Reader" parent="@android:style/Theme.DeviceDefault.NoActionBar">
+        <item name="android:colorAccent">@color/accent</item>
+    </style>
+</resources>

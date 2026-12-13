@@ -85,6 +85,8 @@ jobs:
           mkdir -p ../dist
           ditto -c -k --keepParent build/release/Build/Products/Release/UntitledReader.app \
             ../dist/UntitledReader-${{ inputs.version }}-macOS-universal.zip
+          ../packaging/macos/build-pkg.sh build/release/Build/Products/Release/UntitledReader.app \
+            ${{ inputs.version }} ../dist/UntitledReader-${{ inputs.version }}-macOS.pkg
       - uses: actions/upload-artifact@v4
         if: inputs.package
         with:
@@ -152,6 +154,16 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "publish failed" }
             Compress-Archive -Path "out/$($p.rid)/*" -DestinationPath "dist/UntitledReader-${{ inputs.version }}-windows-$($p.plat.ToLower()).zip"
           }
+      - name: Installers
+        if: inputs.package
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          foreach ($a in @("x64", "arm64")) {
+            & $iscc /Q "/DAppVersion=${{ inputs.version }}" "/DArch=$a" "/DSourceDir=..\..\out\win-$a" packaging\windows\UntitledReader.iss
+            if ($LASTEXITCODE -ne 0) { throw "installer failed" }
+          }
       - uses: actions/upload-artifact@v4
         if: inputs.package
         with:
@@ -191,6 +203,8 @@ jobs:
           cp -r linux/data/icons "pkg/$name/share/"
           cp LICENSE NOTICE linux/INSTALL.md linux/data/allow-sandbox.sh "pkg/$name/"
           tar -C pkg -czf "dist/$name.tar.gz" "$name"
+          sudo apt-get install -y --no-install-recommends rpm > /dev/null
+          packaging/linux/build-packages.sh linux/target/release/untitled-reader ${{ inputs.version }} ${{ matrix.arch }} dist
       - uses: actions/upload-artifact@v4
         if: inputs.package
         with:

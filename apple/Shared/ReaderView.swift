@@ -40,32 +40,19 @@ struct ReaderView: View {
         Binding(get: { model.externalLink != nil }, set: { if !$0 { model.externalLink = nil } })
     }
 
-    private var background: Color {
-        switch model.settings.theme {
-        case .paper: Color.white
-        case .sepia: Color(red: 0.957, green: 0.925, blue: 0.847)
-        case .night: Color.black
-        }
-    }
-
-    /// Quiet but readable on each background (contrast above 4.5:1).
-    private var footerColor: Color {
-        switch model.settings.theme {
-        case .paper: Color(white: 0.36)
-        case .sepia: Color(red: 0.40, green: 0.33, blue: 0.25)
-        case .night: Color(white: 0.62)
-        }
-    }
+    /// The theme's colours, from the core (design/STYLE.md).
+    private var style: ThemeStyle { ThemeStyle.of(model.settings.theme) }
+    private var background: Color { Color(hex: style.background) }
 
     private var footer: some View {
-        HStack {
-            Text(model.chapterTitle).lineLimit(1)
+        let status = model.status
+        return HStack {
+            Text(status.chapter).lineLimit(1)
             Spacer()
-            Text("Page \(model.page + 1) of \(model.pages)")
-            Text(model.totalProgression, format: .percent.precision(.fractionLength(0)))
+            Text(status.status)
         }
         .font(.caption2)
-        .foregroundStyle(footerColor)
+        .foregroundStyle(Color(hex: style.secondary))
         .padding(.horizontal, 24)
         .padding(.bottom, 6)
         .allowsHitTesting(false)
@@ -79,12 +66,15 @@ struct ReaderView: View {
             #endif
             Spacer()
             Text(model.book.info.title).font(.headline).lineLimit(1)
+                .foregroundStyle(Color(hex: style.text))
             Spacer()
             Button("Contents", systemImage: "list.bullet") { showsContents = true }
         }
         .labelStyle(.iconOnly)
         .padding()
-        .background(.bar)
+        .tint(Color(hex: style.accent))
+        .background(Color(hex: style.bar))
+        .environment(\.colorScheme, model.settings.theme == .night ? .dark : .light)
     }
 
     private var bottomBar: some View {
@@ -94,9 +84,9 @@ struct ReaderView: View {
                 model.settings.fontSize = max(12, model.settings.fontSize - 1)
             }
             Picker("Theme", selection: $model.settings.theme) {
-                Text("Paper").tag(ReadingSettings.Theme.paper)
-                Text("Sepia").tag(ReadingSettings.Theme.sepia)
-                Text("Night").tag(ReadingSettings.Theme.night)
+                ForEach(ReadingSettings.Theme.allCases, id: \.self) { t in
+                    Text(ThemeStyle.of(t).label).tag(t)
+                }
             }
             .pickerStyle(.segmented)
             .frame(maxWidth: 240)
@@ -107,7 +97,9 @@ struct ReaderView: View {
         }
         .labelStyle(.iconOnly)
         .padding()
-        .background(.bar)
+        .tint(Color(hex: style.accent))
+        .background(Color(hex: style.bar))
+        .environment(\.colorScheme, model.settings.theme == .night ? .dark : .light)
     }
 
     private var contents: some View {
