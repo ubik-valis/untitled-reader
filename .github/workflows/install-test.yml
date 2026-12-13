@@ -1,0 +1,118 @@
+# Installs every package the way a user would, on clean systems, starts the app and removes it
+# again. Called by release.yml before anything is published, so a broken installer never ships.
+name: Install test
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-2025 }
+          - { arch: arm64, os: windows-11-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: rel
+      - name: Install, start, uninstall
+        shell: powershell
+        run: |
+          $setup = Get-ChildItem rel -Filter "*windows-${{ matrix.arch }}-setup.exe" | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 30; throw "Setup failed with code $($p.ExitCode)" }
+          $dir = "$env:LOCALAPPDATA\Programs\Untitled Reader"
+          if (-not (Test-Path "$dir\UntitledReader.exe")) { throw "The app is missing after setup" }
+          if (-not (Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Untitled Reader*.lnk')) { throw "No Start menu entry" }
+          $app = Start-Process "$dir\UntitledReader.exe" -PassThru
+          Start-Sleep 10
+          if ($app.HasExited) { throw "The app quit right after starting (code $($app.ExitCode))" }
+          Write-Host "Running: $($app.MainWindowTitle)"
+          $app.Kill(); Start-Sleep 2
+          Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Start-Sleep 3
+          if (Test-Path "$dir\UntitledReader.exe") { throw "Uninstall left the app behind" }
+          Write-Host "Installed, started and removed cleanly"
+
+  macos:
+    name: macOS
+    runs-on: macos-26
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: rel
+      - name: Install, start, remove
+        run: |
+          sudo installer -pkg rel/*-macOS.pkg -target /
+          app=/Applications/UntitledReader.app
+          test -d "$app" || { echo "::error::The app is missing after install"; exit 1; }
+          codesign --verify --deep "$app" && echo "Signature intact (ad hoc)"
+          open "$app"; sleep 10
+          pgrep -x UntitledReader >/dev/null || { echo "::error::The app is not running"; exit 1; }
+          pkill -x UntitledReader || true
+          sudo rm -rf "$app"; sudo pkgutil --forget com.ubik.untitledreader.mac
+          echo "Installed, started and removed cleanly"
+
+  linux:
+    name: Linux ${{ matrix.system }} (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: "ubuntu:24.04", kind: deb, arch: x86_64, runner: ubuntu-24.04 }
+          - { system: "debian:trixie", kind: deb, arch: x86_64, runner: ubuntu-24.04 }
+          - { system: "ubuntu:24.04", kind: deb, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { system: "fedora:latest", kind: rpm, arch: x86_64, runner: ubuntu-24.04 }
+          - { system: "fedora:latest", kind: rpm, arch: aarch64, runner: ubuntu-24.04-arm }
+          - { system: "opensuse/tumbleweed", kind: rpm, arch: x86_64, runner: ubuntu-24.04 }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.system }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: rel
+      - name: Install with the system's package manager
+        run: |
+          set -e
+          pkg=$(ls rel/*-linux-${{ matrix.arch }}.${{ matrix.kind }})
+          if command -v apt-get >/dev/null; then
+            apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "./$pkg" xvfb xauth > /dev/null
+          elif command -v dnf >/dev/null; then
+            dnf install -y -q "./$pkg" xorg-x11-server-Xvfb xorg-x11-xauth procps-ng
+          else
+            zypper --non-interactive -q install --allow-unsigned-rpm "./$pkg" xvfb-run procps
+          fi
+      - name: Check the installed files and libraries
+        run: |
+          set -e
+          test -x /usr/bin/untitled-reader
+          test -f /usr/share/applications/com.ubik.untitledreader.desktop
+          test -f /usr/share/untitled-reader/long-sample.epub
+          if ldd /usr/bin/untitled-reader | grep "not found"; then echo "::error::Missing libraries"; exit 1; fi
+          echo "All libraries found"
+      - name: Start the app
+        run: |
+          set +e
+          export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1   # containers have no user namespaces; desktops do
+          timeout 10 xvfb-run -a dbus-run-session -- untitled-reader > run.log 2>&1 \
+            || timeout 10 xvfb-run -a untitled-reader > run.log 2>&1
+          code=$?
+          cat run.log
+          [ $code -eq 124 ] || { echo "::error::The app quit within 10 seconds (code $code)"; exit 1; }
+          echo "Still running after 10 seconds"
+      - name: Remove
+        run: |
+          if command -v apt-get >/dev/null; then apt-get remove -y -qq untitled-reader
+          elif command -v dnf >/dev/null; then dnf remove -y -q untitled-reader
+          else zypper --non-interactive -q remove untitled-reader; fi
+          test ! -e /usr/bin/untitled-reader && echo "Removed cleanly"

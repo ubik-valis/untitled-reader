@@ -82,15 +82,50 @@ jobs:
           tag="${{ inputs.tag }}"
           if [ "$tag" != main ]; then
             [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
-            gh release download "$tag" -p '*windows-x64.zip' -D rel
+            gh release download "$tag" -p '*windows-x64*' -D rel
           fi
-          cd rel && rm -f *arm64*.zip && 7z x -y -bso0 *.zip
+          cd rel && rm -f *arm64* && 7z x -y -bso0 *.zip
+      - name: Install with the setup program, as a user would
+        shell: powershell
+        run: |
+          $setup = Get-ChildItem rel -Filter '*windows-x64-setup.exe' | Select-Object -First 1
+          if (-not $setup) { Write-Host "This release has no setup program; testing the zip."; exit 0 }
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/LOG=install.log' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 30; throw "Setup failed with code $($p.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Untitled Reader\UntitledReader.exe"
+          if (-not (Test-Path $exe)) { Get-Content install.log -Tail 30; throw "Setup finished but $exe is missing" }
+          $link = Get-ChildItem "$env:APPDATA\Microsoft\Windows\Start Menu\Programs" -Recurse -Filter 'Untitled Reader*.lnk' | Select-Object -First 1
+          if (-not $link) { throw "No Start menu entry" }
+          Write-Host "Installed: $exe, Start menu: $($link.Name)"
+          "INSTALLED=$exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Start a local WebDAV server to sync with
+        shell: pwsh
+        run: |
+          Start-Process python -ArgumentList "-I scripts/webdav-test-server.py $env:RUNNER_TEMP\dav 8081 smoke smoke-only-password" -WindowStyle Hidden
+          Start-Sleep 2
       - name: Run and click through
         shell: powershell
         run: |
-          $exe = Get-ChildItem rel -Recurse -Filter UntitledReader.exe | Select-Object -First 1
+          $exe = if ($env:INSTALLED) { Get-Item $env:INSTALLED } else { Get-ChildItem rel -Recurse -Filter UntitledReader.exe | Select-Object -First 1 }
           Write-Host "app: $($exe.FullName)"
-          .github/smoke/windows.ps1 -App $exe.FullName -Out shots
+          .github/smoke/windows.ps1 -App $exe.FullName -Out shots -Dav 'http://127.0.0.1:8081/Reader/'
+      - name: Check what the app synced
+        shell: bash
+        run: |
+          d="$RUNNER_TEMP/dav/Reader"
+          find "$d" -type f 2>/dev/null | sort || true
+          cat "$d"/devices/*/*.seg 2>/dev/null || true
+          if [ -z "$INSTALLED" ]; then echo "Older release without sync: skipped"; exit 0; fi
+          grep -h "pos/" "$d"/devices/*/*.seg || { echo "::error::The app did not sync a reading position"; exit 1; }
+      - name: Uninstall
+        if: env.INSTALLED != ''
+        shell: powershell
+        run: |
+          $u = "$env:LOCALAPPDATA\Programs\Untitled Reader\unins000.exe"
+          Start-Process $u -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait
+          Start-Sleep 3
+          if (Test-Path "$env:LOCALAPPDATA\Programs\Untitled Reader\UntitledReader.exe") { throw "Uninstall left the app behind" }
+          Write-Host "Uninstalled cleanly"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

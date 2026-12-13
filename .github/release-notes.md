@@ -1,6 +1,10 @@
 **Test build: not for everyday use yet.** This is the first phase of a cross-platform EPUB reader.
 It opens EPUB books, turns pages, changes text size and theme, and remembers where you were.
-Sync, highlights and a proper library come in later phases.
+Optional sync of reading positions and theme works through a folder or your own WebDAV server
+(see [docs/SYNC.md](https://github.com/ubik-valis/untitled-reader/blob/main/docs/SYNC.md)).
+Highlights and a proper library come in later phases.
+
+Every package in this release was installed on clean systems and started before it was published.
 
 These builds are **not signed** yet, so each system warns before opening them. See the README's
 [Download](https://github.com/ubik-valis/untitled-reader#download) section for how to open each one.

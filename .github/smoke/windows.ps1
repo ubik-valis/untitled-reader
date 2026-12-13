@@ -1,6 +1,6 @@
 # Runs the released Windows app, clicks through it with UI Automation (the interface screen
 # readers use) and takes screenshots. Used only by the smoke-test workflow. Windows PowerShell 5.1.
-param([string]$App, [string]$Out)
+param([string]$App, [string]$Out, [string]$Dav = "")
 $ErrorActionPreference = 'Continue'
 New-Item -ItemType Directory -Force $Out | Out-Null
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Drawing, System.Windows.Forms
@@ -86,3 +86,41 @@ Start-Sleep 3
 ClickFirstItem
 Shot 'resumed' 8
 $p.Kill()
+
+# Sync with the local WebDAV test server the workflow started ($Dav), through the real screens.
+function Type-Into($name, $text) {
+  $e = Find $name
+  if (-not $e) { return }
+  $e.SetFocus(); Start-Sleep -Milliseconds 300
+  [System.Windows.Forms.SendKeys]::SendWait($text)
+  Write-Host "typed into $name"
+}
+function Texts {
+  $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
+  ($script:win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c) | ForEach-Object { $_.Current.Name }) -join ' | '
+}
+if ($Dav) {
+  $p = Start-App
+  Start-Sleep 3
+  Press 'Sync'
+  Shot 'sync-page'
+  Press 'WebDAV'
+  Type-Into 'Server address' $Dav
+  Type-Into 'User name' 'smoke'
+  Type-Into 'Password' 'smoke-only-password'
+  Shot 'sync-filled' 1
+  Press 'Connect'
+  Shot 'sync-connected' 5
+  Write-Host ("sync page text: " + (Texts))
+  Press 'Library'
+  Start-Sleep 2
+  ClickFirstItem
+  Start-Sleep 8
+  [W]::Click(850, 380); Start-Sleep 2; [W]::Click(850, 380)
+  Shot 'sync-read-two-pages' 3
+  $p.CloseMainWindow() | Out-Null; Start-Sleep 3; if (-not $p.HasExited) { $p.Kill() }
+  # Starting again syncs what was read.
+  $p = Start-App
+  Shot 'sync-restarted' 8
+  $p.Kill()
+}

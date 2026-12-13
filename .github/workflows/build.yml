@@ -144,7 +144,16 @@ jobs:
           rustup update stable --no-self-update; rustup default stable
           rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
           ./scripts/build-windows-core.ps1
+      - name: Start a local WebDAV server for the sync test
+        shell: pwsh
+        run: |
+          Start-Process python -ArgumentList "-I scripts/webdav-test-server.py $env:RUNNER_TEMP\dav 8080 ci ci-only-password" -WindowStyle Hidden
+          Start-Sleep 2
       - name: Binding tests
+        env:
+          WEBDAV_URL: http://127.0.0.1:8080/
+          WEBDAV_USER: ci
+          WEBDAV_PASSWORD: ci-only-password
         run: dotnet test windows/Reader.Tests/Reader.Tests.csproj
       - name: App
         run: dotnet build windows/Reader/Reader.csproj -c Release -p:Platform=x64

@@ -1,13 +1,29 @@
-# Push a tag such as v0.1.0 to build every platform and publish the downloads as a
-# pre-release. The builds are unsigned test builds until signing keys are added (see README).
+# Makes a release. Either push a tag such as v0.2.0, or start "Release" in the Actions tab and
+# type the version: it builds every platform from main, installs each package on clean systems
+# (install-test.yml), and only then tags the commit and publishes the downloads as a pre-release.
+# "Practice run" does everything except tagging and publishing.
+# The builds are unsigned test builds until signing keys are added (see README).
 name: Release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version, for example 0.2.0
+        required: true
+      practice:
+        description: Practice run (build and test, publish nothing)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
 
 jobs:
   version:
@@ -16,9 +32,15 @@ jobs:
       number: ${{ steps.v.outputs.number }}
     steps:
       - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INPUT: ${{ inputs.version }}
         run: |
-          v="${GITHUB_REF_NAME#v}"
-          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tag must look like v1.2.3" >&2; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then v="${INPUT#v}"; else v="${GITHUB_REF_NAME#v}"; fi
+          [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::The version must look like 1.2.3"; exit 1; }
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v$v" >/dev/null 2>&1; then
+            echo "::error::v$v already exists. Pick a higher version."; exit 1
+          fi
           echo "number=$v" >> "$GITHUB_OUTPUT"
 
   build:
@@ -28,13 +50,23 @@ jobs:
       package: true
       version: ${{ needs.version.outputs.number }}
 
+  install-test:
+    needs: build
+    uses: ./.github/workflows/install-test.yml
+
   publish:
-    needs: [version, build]
+    needs: [version, build, install-test]
+    if: ${{ !inputs.practice }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v5
+      - name: Tag the built commit
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v${{ needs.version.outputs.number }}" -f sha="$GITHUB_SHA"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -45,5 +77,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" dist/* --prerelease --verify-tag \
-            --title "$GITHUB_REF_NAME (test build)" --notes-file .github/release-notes.md
+          tag="v${{ needs.version.outputs.number }}"
+          gh release create "$tag" dist/* --prerelease --verify-tag --generate-notes \
+            --title "$tag (test build)" --notes-file .github/release-notes.md

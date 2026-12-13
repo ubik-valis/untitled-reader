@@ -35,8 +35,11 @@
 - **Fast and light.** A small shared core written in Rust opens a 300,000-word book in about
   0.2 ms and reads chapters straight from the file, so the app never unpacks the book. Pages are laid
   out by the system's own web engine. No timers run in the background.
-- **Private by design.** No account, no server, no analytics, no ads. The apps never go online,
-  and your books, settings and reading positions stay on your device.
+- **Private by design.** No account, no server of ours, no analytics, no ads. Your books stay on
+  your device. Sync is off until you turn it on, and then goes only through storage you choose.
+- **Sync your way.** Reading positions and the theme sync through a folder your cloud app already
+  keeps in sync (iCloud Drive, OneDrive, Dropbox, Nextcloud, Syncthing) or your own WebDAV server.
+  Works on every platform, with no account and no server of ours. See [docs/SYNC.md](docs/SYNC.md).
 - **Comfortable reading.** Real pages with justified, hyphenated text. Paper, sepia and night
   themes. Adjustable text size, a table of contents, and the reader picks up where you left off.
 - **Safe with any book.** Scripts inside books are removed and blocked, links to websites ask
@@ -202,18 +205,29 @@ cargo run --manifest-path linux/Cargo.toml
 |---|---|---|
 | Core | Book reading, chapter preparation, settings, DRM refusal, broken and hostile files | `cargo test` in `core/` |
 | Apple | Swift binding against the real core | `xcodebuild test -scheme ReaderMac` |
-| Windows | C# binding against the real core | `dotnet test` |
+| Windows | C# binding against the real core, sync through a real WebDAV server | `dotnet test` |
 | Linux | App state and message handling | `cargo test` in `linux/` |
+| Sync | 100,000 random runs with crashes and flaky storage; a real Nextcloud | [CI](.github/workflows/build.yml), [sync.yml](.github/workflows/sync.yml) |
+| Installers | Each package installed on clean systems (Windows x64 and Arm, macOS, Ubuntu, Debian, Fedora, openSUSE), started and removed | [install-test.yml](.github/workflows/install-test.yml), before every release |
+| Apps on screen | Windows and Linux apps clicked through, with screenshots; Windows also installs and syncs | [Smoke test](.github/workflows/smoke.yml), by hand |
 | All | Builds every app on every push | [CI](.github/workflows/ci.yml) |
+
+To try sync on one computer, start the small test server and point the app at it:
+
+```bash
+python3 scripts/webdav-test-server.py /tmp/dav 8080 me some-password
+```
+
+Then use `http://127.0.0.1:8080/Reader/` as the server address (plain `http` is only accepted for
+this computer).
 
 ### Releases
 
-Push a version tag and [the release workflow](.github/workflows/release.yml) builds every
-platform, then publishes the files with checksums as a pre-release:
-
-```bash
-git tag v0.1.0 && git push origin v0.1.0
-```
+In the **Actions** tab, start **Release** and type the version (or push a tag such as `v0.2.0`).
+[The release workflow](.github/workflows/release.yml) builds every platform, installs each package
+on clean systems and starts it, and only if all of that works tags the commit and publishes the
+files with checksums and generated release notes as a pre-release. Tick **Practice run** to test
+everything without publishing.
 
 ## Contributing
 

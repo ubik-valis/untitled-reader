@@ -107,4 +107,33 @@ public class CoreSyncTests
         var key = CoreSync.BookKey(book.Identifier, "long-sample.epub");
         Assert.Equal(book.Identifier.Trim().Length > 0 ? "pos/id:" + book.Identifier.Trim() : "pos/file:long-sample.epub", key);
     }
+    /// Two devices sync through a real WebDAV server: CI starts scripts/webdav-test-server.py
+    /// and sets WEBDAV_URL, WEBDAV_USER and WEBDAV_PASSWORD. Without them the test does nothing.
+    [Fact]
+    public void TwoDevicesSyncThroughARealWebDavServer()
+    {
+        var url = Environment.GetEnvironmentVariable("WEBDAV_URL");
+        if (string.IsNullOrEmpty(url)) return;
+        var user = Environment.GetEnvironmentVariable("WEBDAV_USER") ?? "";
+        var password = Environment.GetEnvironmentVariable("WEBDAV_PASSWORD") ?? "";
+        var library = url.TrimEnd('/') + "/windows-" + Guid.NewGuid().ToString("N") + "/";
+        var dir = TempFolder();
+        try
+        {
+            using var laptop = Device(dir, "laptop");
+            using var desktop = Device(dir, "desktop");
+            laptop.Set("pos/id:urn:isbn:9", CoreSync.PositionValue(7, 0.5), CoreSync.NowMs);
+            var first = laptop.RunWebDav(library, user, password, CoreSync.NowMs);
+            Assert.True(first.Ok, first.Message);
+            var second = desktop.RunWebDav(library, user, password, CoreSync.NowMs);
+            Assert.True(second.Ok, second.Message);
+            Assert.Equal(2, second.Devices);
+            Assert.Equal("7 0.50000", desktop.Get("pos/id:urn:isbn:9"));
+
+            var wrong = desktop.RunWebDav(library, user, password + "x", CoreSync.NowMs);
+            Assert.False(wrong.Ok);
+            Assert.Contains("user name or password", wrong.Message);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }
