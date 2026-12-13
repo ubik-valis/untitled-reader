@@ -189,7 +189,7 @@ jobs:
           cp samples/long-sample.epub "pkg/$name/share/untitled-reader/"
           cp linux/data/com.ubik.untitledreader.desktop "pkg/$name/share/applications/"
           cp -r linux/data/icons "pkg/$name/share/"
-          cp LICENSE NOTICE linux/INSTALL.md "pkg/$name/"
+          cp LICENSE NOTICE linux/INSTALL.md linux/data/allow-sandbox.sh "pkg/$name/"
           tar -C pkg -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         if: inputs.package

@@ -10,6 +10,15 @@ Run it from this folder:
 
     ./bin/untitled-reader
 
+**Ubuntu 24.04 or later:** if the app closes as soon as you open a book, Ubuntu is stopping
+the page engine from starting its sandbox, which keeps each book walled off from the rest of
+your system. Allow it for this app only, once (asks for your password):
+
+    ./allow-sandbox.sh
+
+It adds one AppArmor rule for this program at its current place; run it again if you move
+the folder. Please don't switch the sandbox off instead.
+
 To add it to your app menu, copy the folders into `~/.local`:
 
     cp -r bin share ~/.local/

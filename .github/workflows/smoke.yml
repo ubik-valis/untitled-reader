@@ -46,6 +46,11 @@ jobs:
             gh release download "$tag" -p '*linux-x86_64.tar.gz' -D rel
           fi
           tar -C rel -xzf rel/*.tar.gz
+      - name: Allow the page engine's sandbox, as INSTALL.md tells Ubuntu users to
+        run: |
+          # Releases before 0.1.2 don't include the script yet.
+          d=$(ls -d rel/*/); [ -f "$d/allow-sandbox.sh" ] || cp linux/data/allow-sandbox.sh "$d"
+          sh "$d/allow-sandbox.sh"
       - name: Run and click through
         run: |
           Xvfb :99 -screen 0 1000x1100x24 &
