@@ -1,0 +1,30 @@
+[package]
+name = "reader_core"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Shared core of the reader: opens books and serves their pages to each platform's web view"
+publish = false
+license = "Apache-2.0"
+
+[lib]
+# staticlib: linked into the Apple apps. cdylib: loaded by Android (JNI) and Windows (P/Invoke).
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+# The JNI entry points for the Android app. Compiled on every system with this feature,
+# so they can be checked without an Android toolchain.
+jni = ["dep:jni-sys"]
+
+[dependencies]
+# Permissive licences only (see COMPLIANCE.md); checked by scripts/licences.sh.
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+roxmltree = "0.21.2"
+jni-sys = { version = "0.3.1", optional = true }
+
+[profile.release]
+lto = "thin"
+opt-level = 3
+codegen-units = 1
+panic = "unwind"

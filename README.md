@@ -1,0 +1,227 @@
+<div align="center">
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="design/rendered/icon-dark-512.png">
+  <img src="design/rendered/icon-light-512.png" alt="App icon: two pages side by side" width="128" height="128">
+</picture>
+
+# Untitled Reader
+
+**A fast, light and private EPUB reader for iPhone, iPad, Mac, Android, Windows and Linux.**
+
+[![CI](https://github.com/ubik-valis/untitled-reader/actions/workflows/ci.yml/badge.svg)](https://github.com/ubik-valis/untitled-reader/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/ubik-valis/untitled-reader?include_prereleases&label=test%20build)](https://github.com/ubik-valis/untitled-reader/releases)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+[Download](#download) · [Features](#features) · [How it works](#how-it-works) · [Build it yourself](#build-it-yourself) · [Contributing](#contributing)
+
+</div>
+
+> [!IMPORTANT]
+> **Early test builds.** This is phase 0: the apps open EPUB books, turn pages, change text size
+> and theme, and remember your place. Sync, highlights and a real library come later.
+> "Untitled Reader" is a working title.
+
+<p align="center">
+  <img src="docs/screenshots/iphone-sepia.png" alt="A chapter in the sepia theme on iPhone" width="260">
+  &nbsp;&nbsp;
+  <img src="docs/screenshots/iphone-night-controls.png" alt="The night theme with the reading controls shown" width="260">
+</p>
+
+## Features
+
+- **Native on every system.** SwiftUI on Apple devices, Android views on Android, WinUI 3 on
+  Windows and GTK 4 on Linux. No cross-platform UI toolkit, no bundled browser.
+- **Fast and light.** A small shared core written in Rust opens a 300,000-word book in about
+  0.2 ms and reads chapters straight from the file, so the app never unpacks the book. Pages are laid
+  out by the system's own web engine. No timers run in the background.
+- **Private by design.** No account, no server, no analytics, no ads. The apps never go online,
+  and your books, settings and reading positions stay on your device.
+- **Comfortable reading.** Real pages with justified, hyphenated text. Paper, sepia and night
+  themes. Adjustable text size, a table of contents, and the reader picks up where you left off.
+- **Safe with any book.** Scripts inside books are removed and blocked, links to websites ask
+  first, and broken or oversized files are refused cleanly. DRM-protected books are not supported.
+- **Accessible.** Adjustable text size, screen-reader labels, keyboard page turns, and colours
+  with enough contrast.
+
+## Download
+
+Get the latest test build from the **[Releases page](https://github.com/ubik-valis/untitled-reader/releases)**.
+
+| Platform | File | Requires |
+|---|---|---|
+| **macOS** (Apple silicon and Intel) | `UntitledReader-…-macOS-universal.zip` | macOS 26 |
+| **Windows** (x64) | `UntitledReader-…-windows-x64.zip` | Windows 10 1809 or later, with WebView2 (included in Windows 11) |
+| **Windows** (Arm) | `UntitledReader-…-windows-arm64.zip` | Windows 11 on Arm |
+| **Linux** (x86_64, aarch64) | `UntitledReader-…-linux-….tar.gz` | GTK 4 and WebKitGTK 6.0 |
+| **Android** | `UntitledReader-…-android-test.apk` | Android 10 or later |
+| **iPhone, iPad** | Not available as a download | Apple allows these only through TestFlight or the App Store |
+
+The test builds are **not signed** yet, so your system warns you before the first launch:
+
+<details>
+<summary><b>macOS</b>: "cannot be opened because the developer cannot be verified"</summary>
+
+Unzip the file and move **UntitledReader** to Applications. Open it once. When macOS refuses,
+go to **System Settings → Privacy & Security** and click **Open Anyway**.
+</details>
+
+<details>
+<summary><b>Windows</b>: "Windows protected your PC"</summary>
+
+Unzip the folder and run `UntitledReader.exe`. When SmartScreen appears, click
+**More info → Run anyway**.
+</details>
+
+<details>
+<summary><b>Linux</b></summary>
+
+Install GTK 4 and WebKitGTK 6.0 from your distribution, unpack the archive and run
+`bin/untitled-reader`. `INSTALL.md` in the archive has the commands for Debian, Ubuntu, Fedora
+and Arch Linux.
+</details>
+
+<details>
+<summary><b>Android</b></summary>
+
+Open the APK on your phone and allow your browser or file app to install apps when Android asks.
+Each test build is signed with a temporary key, so uninstall the old build before installing a
+new one.
+</details>
+
+Every release lists SHA-256 checksums in `SHA256SUMS.txt`, so you can check your download:
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+```
+
+## How it works
+
+```mermaid
+flowchart LR
+  subgraph App["Native app"]
+    UI["Library and controls"]
+    WV["System web view"]
+  end
+  Core["Rust core<br/>opens the book,<br/>prepares each chapter"]
+  JS["Shared page script<br/>CSS columns = pages"]
+  File[("EPUB file")]
+  UI --> Core
+  WV -- "asks for a chapter" --> Core
+  Core -- "reads only what is needed" --> File
+  Core -- "chapter + page script" --> WV
+  WV --- JS
+  JS -- "page turned, end of chapter, link" --> UI
+```
+
+1. The **core** opens the EPUB without unpacking it and answers every request from the web view
+   with the matching file from inside the book. Nothing else can load.
+2. Before a chapter goes out, the core removes the book's scripts, adds a strict content security
+   policy, and adds the reader's style sheet and page script.
+3. The **page script** lays the chapter out in columns exactly one screen wide. Turning a page
+   moves the view by one screen.
+4. The **app** shows the controls and remembers your place.
+
+More detail: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+## Build it yourself
+
+<details>
+<summary><b>Project layout</b></summary>
+
+```text
+core/        Rust core: EPUB reading, chapter preparation, settings, C and JNI interfaces
+reader-js/   Page script and styles shared by all web views
+apple/       SwiftUI app for iOS, iPadOS and macOS (XcodeGen project)
+android/     Android app (Gradle)
+windows/     WinUI 3 app and its tests (.NET)
+linux/       GTK 4 app (Rust)
+design/      App icon source (Icon Composer) and renders
+samples/     Made-up test book
+scripts/     Build, icon and licence-check scripts
+```
+</details>
+
+You need [Rust](https://rustup.rs) (stable) for every platform.
+
+**Core**
+
+```bash
+cargo test --manifest-path core/Cargo.toml
+```
+
+**iPhone, iPad and Mac** (Xcode 26 or later, [XcodeGen](https://github.com/yonaskolb/XcodeGen))
+
+```bash
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x86_64-apple-darwin
+```
+
+```bash
+scripts/build-apple-core.sh && cd apple && xcodegen && open UntitledReader.xcodeproj
+```
+
+**Android** (Android SDK 36, NDK, JDK 17, Gradle 8.14)
+
+```bash
+rustup target add aarch64-linux-android x86_64-linux-android
+```
+
+```bash
+scripts/build-android-core.sh && gradle -p android assembleDebug
+```
+
+**Windows** (.NET 10 SDK, PowerShell)
+
+```powershell
+rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+./scripts/build-windows-core.ps1
+dotnet test windows/Reader.Tests/Reader.Tests.csproj
+dotnet run --project windows/Reader/Reader.csproj -p:Platform=x64
+```
+
+**Linux** (GTK 4 and WebKitGTK 6.0 development packages)
+
+```bash
+sudo apt install libgtk-4-dev libwebkitgtk-6.0-dev
+```
+
+```bash
+cargo run --manifest-path linux/Cargo.toml
+```
+
+### Tests
+
+| Part | Tests | Run with |
+|---|---|---|
+| Core | Book reading, chapter preparation, settings, DRM refusal, broken and hostile files | `cargo test` in `core/` |
+| Apple | Swift binding against the real core | `xcodebuild test -scheme ReaderMac` |
+| Windows | C# binding against the real core | `dotnet test` |
+| Linux | App state and message handling | `cargo test` in `linux/` |
+| All | Builds every app on every push | [CI](.github/workflows/ci.yml) |
+
+### Releases
+
+Push a version tag and [the release workflow](.github/workflows/release.yml) builds every
+platform, then publishes the files with checksums as a pre-release:
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+## Contributing
+
+Issues and pull requests are welcome. Please keep to these principles:
+
+- **Native and light.** No cross-platform UI toolkits, no background timers, nothing that wakes
+  the device for no reason.
+- **Private.** No network access, analytics or third-party SDKs.
+- **Permissive licences only** (MIT, Apache-2.0, BSD and similar). `scripts/licences.sh` checks
+  the Rust dependencies.
+- **Tested.** Add a test for the behaviour you change, and keep CI green.
+
+Report security problems privately as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+[Apache License 2.0](LICENSE). Third-party parts and their licences are listed in
+[ASSETS.md](ASSETS.md); compliance notes are in [COMPLIANCE.md](COMPLIANCE.md).

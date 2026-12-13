@@ -1,0 +1,27 @@
+/core/target/
+/apple/build/
+/apple/*.xcodeproj
+/apple/Frameworks/
+/android/.gradle/
+/android/build/
+/android/app/build/
+/android/local.properties
+/android/app/src/main/jniLibs/
+/windows/**/bin/
+/windows/**/obj/
+/linux/target/
+.DS_Store
+*.p8
+*.p12
+*.jks
+*.keystore
+*.mobileprovision
+*.xcconfig
+.env
+/windows/Reader/native/
+
+# Kept on the owner's computer only (private notes and agent rules)
+/CLAUDE.md
+/docs/PLAN.md
+/docs/research/
+/notes*.md

@@ -1,0 +1,78 @@
+/* The reader's base layout, shared by every platform. Served by the core as
+   /__reader/reader.css, before the book's own styles; the settings (/__reader/settings.css,
+   CSS variables) come after them.
+
+   Pages are CSS columns: the root element is one screen tall, and each column is one page.
+   The page step is exactly the viewport width, so page n starts at n × innerWidth. */
+
+:root {
+  --r-pad-x: max(var(--r-margin, 24px), calc((100vw - var(--r-max-line, 70ch)) / 2));
+  --r-pad-y: calc(var(--r-margin, 24px) * 1.25);
+  box-sizing: border-box !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  width: 100vw !important;
+  margin: 0 !important;
+  padding: var(--r-pad-y) var(--r-pad-x) !important;
+  column-width: calc(100vw - 2 * var(--r-pad-x)) !important;
+  column-gap: calc(2 * var(--r-pad-x)) !important;
+  column-fill: auto !important;
+  overflow: hidden !important;
+  background: var(--r-bg, #fff) !important;
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+body {
+  margin: 0 !important;
+  padding: 0 !important;
+  max-width: none !important;
+  font-size: var(--r-font-size, 19px) !important;
+  line-height: var(--r-line-height, 1.5) !important;
+  text-align: var(--r-align, justify);
+  -webkit-hyphens: var(--r-hyphens, auto);
+  hyphens: var(--r-hyphens, auto);
+  color: var(--r-fg, #1a1a1a) !important;
+  background: transparent !important;
+  overflow-wrap: break-word;
+  font-kerning: normal;
+  font-variant-ligatures: common-ligatures;
+}
+
+/* Text stays the reader's colour in every theme; the book's backgrounds don't paint over it. */
+body * {
+  color: inherit;
+  background-color: transparent !important;
+}
+
+a, a * {
+  color: var(--r-link, #1d4f91) !important;
+}
+
+img, svg, video {
+  max-width: 100% !important;
+  max-height: calc(100vh - 2 * var(--r-pad-y)) !important;
+  height: auto;
+  object-fit: contain;
+  break-inside: avoid;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  break-after: avoid;
+  text-align: start;
+  -webkit-hyphens: manual;
+  hyphens: manual;
+}
+
+p, li, blockquote {
+  orphans: 2;
+  widows: 2;
+}
+
+pre {
+  white-space: pre-wrap;
+}
+
+::selection {
+  background: rgba(255, 200, 0, 0.45);
+}

@@ -1,0 +1,96 @@
+# XcodeGen project for the Apple apps. Generate with: cd apple && xcodegen
+# The app name, display name and bundle identifiers are placeholders until the owner picks the
+# name and checks it for trademark conflicts (see COMPLIANCE.md).
+name: UntitledReader
+options:
+  bundleIdPrefix: com.ubik
+  deploymentTarget:
+    iOS: "26.0"
+    macOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: "0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    DEAD_CODE_STRIPPING: YES
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_CFBundleDisplayName: "Untitled Reader"
+    INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.books
+    ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    ITSAppUsesNonExemptEncryption: NO
+targets:
+  ReaderiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shared
+      - path: ../samples/long-sample.epub
+        buildPhase: resources
+      - path: ../design/AppIcon.icon
+        type: file
+        buildPhase: resources
+    dependencies:
+      - framework: Frameworks/ReaderCore.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ubik.untitledreader
+        PRODUCT_NAME: UntitledReader
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown"
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: NO
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64
+  ReaderMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: Shared
+      - path: ../samples/long-sample.epub
+        buildPhase: resources
+      - path: ../design/AppIcon.icon
+        type: file
+        buildPhase: resources
+    dependencies:
+      - framework: Frameworks/ReaderCore.xcframework
+        embed: false
+    entitlements:
+      path: Mac.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.files.user-selected.read-only: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ubik.untitledreader.mac
+        PRODUCT_NAME: UntitledReader
+        ENABLE_HARDENED_RUNTIME: YES
+  ReaderTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests
+      - path: ../samples/long-sample.epub
+        buildPhase: resources
+    dependencies:
+      - target: ReaderMac
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ubik.untitledreader.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/UntitledReader.app/Contents/MacOS/UntitledReader"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+schemes:
+  ReaderMac:
+    build:
+      targets:
+        ReaderMac: all
+    test:
+      targets:
+        - ReaderTests
+  ReaderiOS:
+    build:
+      targets:
+        ReaderiOS: all

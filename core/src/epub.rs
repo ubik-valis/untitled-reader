@@ -1,0 +1,380 @@
+//! EPUB 2 and 3: the package (title, authors, language, reading order) and the contents.
+
+use crate::archive::{Archive, MAX_FILE};
+use crate::paths::{folder, resolve};
+use crate::rewrite;
+use crate::settings::Settings;
+use crate::Error;
+use roxmltree::{Document, Node, ParsingOptions};
+use std::collections::HashMap;
+use std::sync::RwLock;
+
+/// Package, contents and navigation files are small; anything larger is not trusted.
+const MAX_XML: u64 = 8 * 1024 * 1024;
+
+const OPF_NS: &str = "http://www.idpf.org/2007/opf";
+const DC_NS: &str = "http://purl.org/dc/elements/1.1/";
+const OPS_NS: &str = "http://www.idpf.org/2007/ops";
+
+/// One file in the reading order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpineItem {
+    /// Path inside the book, e.g. `OEBPS/text/ch01.xhtml`.
+    pub href: String,
+    /// `false` for items outside the main reading order (`linear="no"`).
+    pub linear: bool,
+    /// Uncompressed size in bytes: the weight of this item in the whole book's progress.
+    pub size: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TocEntry {
+    pub title: String,
+    /// Path inside the book, with `#fragment` when there is one.
+    pub href: String,
+    pub children: Vec<TocEntry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Metadata {
+    pub title: String,
+    pub authors: Vec<String>,
+    /// BCP 47, e.g. `en` or `de-DE`; empty when the book doesn't say.
+    pub language: String,
+    /// `true` when pages run right to left (spine `page-progression-direction="rtl"`).
+    pub rtl: bool,
+    /// Fixed-layout books (`rendition:layout pre-paginated`) are shown page by page.
+    pub fixed_layout: bool,
+    pub spine: Vec<SpineItem>,
+    pub toc: Vec<TocEntry>,
+    pub cover: Option<String>,
+}
+
+struct Item {
+    mime: String,
+}
+
+/// An open book.
+pub struct Book {
+    archive: Archive,
+    pub meta: Metadata,
+    /// Every file the package lists, by path, with its media type.
+    manifest: HashMap<String, Item>,
+    /// Where the web view loads the book from, e.g. `https://book.local`. Used to lock scripts
+    /// to the reader's own files.
+    origin: String,
+    settings: RwLock<Settings>,
+    /// Goes up with every settings change; see `rewrite::chapter`.
+    settings_version: std::sync::atomic::AtomicU64,
+}
+
+fn parse(text: &str) -> Result<Document<'_>, Error> {
+    // DTDs are allowed (EPUB 2 files carry one) but limited: roxmltree never loads external
+    // entities, and the node limit stops entity expansion bombs.
+    let opts = ParsingOptions {
+        allow_dtd: true,
+        nodes_limit: 2_000_000,
+        ..ParsingOptions::default()
+    };
+    Document::parse_with_options(text, opts).map_err(|e| Error::Invalid(e.to_string()))
+}
+
+fn text_of(n: Node) -> String {
+    let s: String = n.descendants().filter(|d| d.is_text()).filter_map(|d| d.text()).collect();
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Book {
+    /// Open the book in the file at `path`.
+    pub fn open_path(path: &str, origin: &str) -> Result<Book, Error> {
+        let file = std::fs::File::open(path).map_err(|e| Error::Io(e.to_string()))?;
+        Book::open(Box::new(std::io::BufReader::new(file)), origin)
+    }
+
+    /// Open a book held in memory (tests, or a file the platform hands over as bytes).
+    pub fn open_bytes(bytes: Vec<u8>, origin: &str) -> Result<Book, Error> {
+        Book::open(Box::new(std::io::Cursor::new(bytes)), origin)
+    }
+
+    fn open(source: Box<dyn crate::archive::Source>, origin: &str) -> Result<Book, Error> {
+        let archive = Archive::new(source)?;
+        // Protected books are refused, never decrypted (§ 95a UrhG).
+        for drm in ["META-INF/rights.xml", "META-INF/sinf.xml", "META-INF/license.lcpl"] {
+            if archive.contains(drm) {
+                return Err(Error::Protected);
+            }
+        }
+        if archive.contains("META-INF/encryption.xml") {
+            let enc = archive.read_text("META-INF/encryption.xml", MAX_XML)?;
+            // Font obfuscation is not DRM; any other encrypted file is.
+            let doc = parse(&enc)?;
+            let protected = doc.descendants().filter(|n| n.has_tag_name("EncryptionMethod")).any(|n| {
+                let alg = n.attribute("Algorithm").unwrap_or("");
+                alg != "http://www.idpf.org/2008/embedding" && alg != "http://ns.adobe.com/pdf/enc#RC"
+            });
+            if protected {
+                return Err(Error::Protected);
+            }
+        }
+
+        let container = archive
+            .read_text("META-INF/container.xml", MAX_XML)
+            .map_err(|_| Error::Invalid("META-INF/container.xml is missing".into()))?;
+        let opf_path = {
+            let doc = parse(&container)?;
+            let full = doc
+                .descendants()
+                .find(|n| n.has_tag_name("rootfile") && n.attribute("media-type").is_none_or(|m| m == "application/oebps-package+xml"))
+                .and_then(|n| n.attribute("full-path"))
+                .ok_or_else(|| Error::Invalid("no package file named in container.xml".into()))?;
+            crate::paths::normalize(full).ok_or_else(|| Error::Invalid("bad package path".into()))?
+        };
+        let opf = archive.read_text(&opf_path, MAX_XML)?;
+        let doc = parse(&opf)?;
+        let base = folder(&opf_path).to_string();
+        let root = doc.root_element();
+
+        let mut meta = Metadata::default();
+        let mut manifest = HashMap::new();
+        let mut by_id: HashMap<&str, (String, Option<&str>)> = HashMap::new();
+        let mut nav_path = None;
+        let mut cover_id = None;
+
+        for n in root.descendants().filter(|n| n.is_element()) {
+            let ns = n.tag_name().namespace();
+            match (ns, n.tag_name().name()) {
+                (Some(DC_NS), "title") if meta.title.is_empty() => meta.title = text_of(n),
+                (Some(DC_NS), "creator") => {
+                    let a = text_of(n);
+                    if !a.is_empty() {
+                        meta.authors.push(a);
+                    }
+                }
+                (Some(DC_NS), "language") if meta.language.is_empty() => meta.language = text_of(n),
+                (Some(OPF_NS), "meta") => {
+                    if n.attribute("property") == Some("rendition:layout") && text_of(n) == "pre-paginated" {
+                        meta.fixed_layout = true;
+                    }
+                    if n.attribute("name") == Some("cover") {
+                        cover_id = n.attribute("content");
+                    }
+                }
+                (Some(OPF_NS), "item") => {
+                    let (Some(id), Some(href)) = (n.attribute("id"), n.attribute("href")) else { continue };
+                    let Some(path) = resolve(&base, href) else { continue };
+                    let mime = n.attribute("media-type").unwrap_or("application/octet-stream").to_string();
+                    let props = n.attribute("properties");
+                    if props.is_some_and(|p| p.split_whitespace().any(|p| p == "nav")) {
+                        nav_path = Some(path.clone());
+                    }
+                    if props.is_some_and(|p| p.split_whitespace().any(|p| p == "cover-image")) {
+                        meta.cover = Some(path.clone());
+                    }
+                    by_id.insert(id, (path.clone(), Some(n.attribute("media-type").unwrap_or(""))));
+                    manifest.insert(path, Item { mime });
+                }
+                _ => {}
+            }
+        }
+        if meta.cover.is_none() {
+            meta.cover = cover_id.and_then(|id| by_id.get(id)).map(|(p, _)| p.clone());
+        }
+
+        let spine = root
+            .children()
+            .find(|n| n.has_tag_name((OPF_NS, "spine")))
+            .ok_or_else(|| Error::Invalid("the package has no reading order".into()))?;
+        meta.rtl = spine.attribute("page-progression-direction") == Some("rtl");
+        for r in spine.children().filter(|n| n.has_tag_name((OPF_NS, "itemref"))) {
+            let Some((href, _)) = r.attribute("idref").and_then(|id| by_id.get(id)) else { continue };
+            let Some(size) = archive.size(href) else { continue };
+            meta.spine.push(SpineItem {
+                href: href.clone(),
+                linear: r.attribute("linear") != Some("no"),
+                size,
+            });
+        }
+        if meta.spine.is_empty() {
+            return Err(Error::Invalid("the reading order is empty".into()));
+        }
+
+        // Contents: the EPUB 3 navigation document, else the EPUB 2 NCX. A broken one is
+        // skipped; the book still opens.
+        if let Some(nav) = nav_path
+            && let Ok(text) = archive.read_text(&nav, MAX_XML)
+                && let Ok(d) = parse(&text) {
+                    meta.toc = nav_toc(&d, folder(&nav));
+                }
+        if meta.toc.is_empty() {
+            let ncx = spine
+                .attribute("toc")
+                .and_then(|id| by_id.get(id))
+                .map(|(p, _)| p.clone())
+                .or_else(|| manifest.iter().find(|(_, i)| i.mime == "application/x-dtbncx+xml").map(|(p, _)| p.clone()));
+            if let Some(ncx) = ncx
+                && let Ok(text) = archive.read_text(&ncx, MAX_XML)
+                    && let Ok(d) = parse(&text) {
+                        meta.toc = ncx_toc(&d, folder(&ncx));
+                    }
+        }
+        if meta.title.is_empty() {
+            meta.title = "Untitled".into();
+        }
+
+        Ok(Book {
+            archive,
+            meta,
+            manifest,
+            origin: origin.trim_end_matches('/').to_string(),
+            settings: RwLock::new(Settings::default()),
+            settings_version: std::sync::atomic::AtomicU64::new(0),
+        })
+    }
+
+    /// Change how pages look. A chapter loaded later gets the new settings; the chapter on
+    /// screen picks them up with `reader.restyle()`.
+    pub fn set_settings(&self, s: Settings) {
+        *self.settings.write().unwrap_or_else(|p| p.into_inner()) = s;
+        self.settings_version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn settings(&self) -> Settings {
+        self.settings.read().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// The bytes and media type to answer a web view request for `path` (the URL path, with or
+    /// without a leading `/`, query or fragment). Chapters are prepared for the reader; the
+    /// reader's own script and style come from `__reader/`.
+    pub fn resource(&self, path: &str) -> Result<(Vec<u8>, String), Error> {
+        let path = crate::paths::resolve("", path).ok_or_else(|| Error::NotFound(path.to_string()))?;
+        if let Some(own) = path.strip_prefix("__reader/") {
+            return rewrite::reader_file(own, &self.settings(), &self.meta).ok_or(Error::NotFound(path));
+        }
+        let mime = self
+            .manifest
+            .get(&path)
+            .map(|i| i.mime.clone())
+            .unwrap_or_else(|| guess_mime(&path).to_string());
+        // Only files the package lists, and the container's own, are served.
+        if !self.manifest.contains_key(&path) {
+            return Err(Error::NotFound(path));
+        }
+        let bytes = self.archive.read(&path, MAX_FILE)?;
+        if mime == "application/xhtml+xml" || mime == "text/html" {
+            let text = String::from_utf8_lossy(&bytes);
+            let lang = if self.meta.language.is_empty() { None } else { Some(self.meta.language.as_str()) };
+            return Ok((rewrite::chapter(&text, &self.origin, lang, self.settings_version.load(std::sync::atomic::Ordering::Relaxed)).into_bytes(), mime));
+        }
+        if mime.starts_with("text/") || mime == "image/svg+xml" {
+            // Scripts inside SVG pictures are blocked by the policy in each chapter, and SVG
+            // opened on its own carries no reader script.
+            return Ok((bytes, format!("{mime}; charset=utf-8")));
+        }
+        Ok((bytes, mime))
+    }
+
+    /// Where a spine item is in the whole book, from 0 to 1, given how far into it the reader is.
+    pub fn total_progression(&self, spine_index: usize, progression: f64) -> f64 {
+        let sizes: Vec<u64> = self.meta.spine.iter().map(|s| s.size.max(1)).collect();
+        let all: u64 = sizes.iter().sum();
+        if all == 0 || spine_index >= sizes.len() {
+            return 0.0;
+        }
+        let before: u64 = sizes[..spine_index].iter().sum();
+        ((before as f64 + progression.clamp(0.0, 1.0) * sizes[spine_index] as f64) / all as f64).clamp(0.0, 1.0)
+    }
+}
+
+fn guess_mime(path: &str) -> &'static str {
+    let ext = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "xhtml" | "xht" => "application/xhtml+xml",
+        "html" | "htm" => "text/html",
+        "css" => "text/css",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "otf" => "font/otf",
+        "ttf" => "font/ttf",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "mp3" => "audio/mpeg",
+        "m4a" | "mp4" => "audio/mp4",
+        _ => "application/octet-stream",
+    }
+}
+
+fn nav_toc(doc: &Document, base: &str) -> Vec<TocEntry> {
+    let toc_nav = doc
+        .descendants()
+        .filter(|n| n.has_tag_name("nav"))
+        .find(|n| n.attribute((OPS_NS, "type")).is_some_and(|t| t.split_whitespace().any(|t| t == "toc")));
+    let Some(nav) = toc_nav else { return Vec::new() };
+    match nav.children().find(|n| n.has_tag_name("ol")) {
+        Some(ol) => nav_list(ol, base, 0),
+        None => Vec::new(),
+    }
+}
+
+fn nav_list(ol: Node, base: &str, depth: usize) -> Vec<TocEntry> {
+    if depth > 16 {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for li in ol.children().filter(|n| n.has_tag_name("li")) {
+        let label = li.children().find(|n| n.has_tag_name("a") || n.has_tag_name("span"));
+        let title = label.map(text_of).unwrap_or_default();
+        let href = label
+            .and_then(|a| a.attribute("href"))
+            .and_then(|h| with_fragment(base, h))
+            .unwrap_or_default();
+        let children = li
+            .children()
+            .find(|n| n.has_tag_name("ol"))
+            .map(|o| nav_list(o, base, depth + 1))
+            .unwrap_or_default();
+        if !title.is_empty() || !children.is_empty() {
+            out.push(TocEntry { title, href, children });
+        }
+    }
+    out
+}
+
+fn ncx_toc(doc: &Document, base: &str) -> Vec<TocEntry> {
+    fn points(n: Node, base: &str, depth: usize) -> Vec<TocEntry> {
+        if depth > 16 {
+            return Vec::new();
+        }
+        n.children()
+            .filter(|c| c.tag_name().name() == "navPoint")
+            .map(|p| TocEntry {
+                title: p
+                    .children()
+                    .find(|c| c.tag_name().name() == "navLabel")
+                    .map(text_of)
+                    .unwrap_or_default(),
+                href: p
+                    .children()
+                    .find(|c| c.tag_name().name() == "content")
+                    .and_then(|c| c.attribute("src"))
+                    .and_then(|h| with_fragment(base, h))
+                    .unwrap_or_default(),
+                children: points(p, base, depth + 1),
+            })
+            .collect()
+    }
+    match doc.descendants().find(|n| n.tag_name().name() == "navMap") {
+        Some(map) => points(map, base, 0),
+        None => Vec::new(),
+    }
+}
+
+fn with_fragment(base: &str, href: &str) -> Option<String> {
+    let path = resolve(base, href)?;
+    Some(match href.split_once('#') {
+        Some((_, frag)) if !frag.is_empty() => format!("{path}#{frag}"),
+        _ => path,
+    })
+}

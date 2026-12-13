@@ -1,0 +1,141 @@
+import SwiftUI
+import WebKit
+import os
+
+private let log = Logger(subsystem: "com.ubik.untitledreader", category: "reader")
+
+/// One open book: which file of the book is shown, which page, and the web view showing it.
+@MainActor
+@Observable
+final class ReaderModel {
+    let book: CoreBook
+    let bookID: String
+    @ObservationIgnored let navigationGuard = NavigationGuard()
+    @ObservationIgnored private(set) lazy var webView: WKWebView = WebViewFactory.make(for: self)
+
+    private(set) var spine = 0
+    private(set) var page = 0
+    private(set) var pages = 1
+    private(set) var progression = 0.0
+    var showsControls = false
+    var externalLink: URL?
+    /// Time from opening the book to its first page on screen, for the P0 measurements.
+    private(set) var firstPageMs: Double?
+    var settings: ReadingSettings {
+        didSet {
+            guard settings != oldValue else { return }
+            Positions.saveSettings(settings)
+            book.apply(settings)
+            webView.evaluateJavaScript("reader.restyle()")
+        }
+    }
+
+    @ObservationIgnored private let openedAt = ContinuousClock.now
+
+    init(book: CoreBook, bookID: String) {
+        self.book = book
+        self.bookID = bookID
+        settings = Positions.settings()
+        book.apply(settings)
+    }
+
+    var totalProgression: Double { book.totalProgression(spine: spine, progression: progression) }
+
+    var chapterTitle: String {
+        let href = book.info.spine.indices.contains(spine) ? book.info.spine[spine].href : ""
+        func find(_ entries: [BookInfo.TocEntry]) -> String? {
+            for e in entries {
+                if e.href.hasPrefix(href) { return e.title }
+                if let t = find(e.children) { return t }
+            }
+            return nil
+        }
+        return find(book.info.toc) ?? ""
+    }
+
+    func start() {
+        let saved = Positions.position(for: bookID)
+        let index = min(max(0, saved?.spine ?? 0), book.info.spine.count - 1)
+        load(spine: index, fragment: "rp=\(saved?.progression ?? 0)")
+    }
+
+    func load(spine index: Int, fragment: String) {
+        guard book.info.spine.indices.contains(index) else { return }
+        spine = index
+        let href = book.info.spine[index].href
+        let escaped = href.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? href
+        guard let url = URL(string: "\(CoreBook.origin)/\(escaped)#\(fragment)") else { return }
+        webView.load(URLRequest(url: url))
+    }
+
+    func go(to href: String) {
+        guard let index = book.spineIndex(of: href) else { return }
+        let fragment = href.split(separator: "#", maxSplits: 1).dropFirst().first.map(String.init) ?? "rp=0"
+        load(spine: index, fragment: fragment)
+    }
+
+    func next() { webView.evaluateJavaScript("reader.next()") }
+    func previous() { webView.evaluateJavaScript("reader.prev()") }
+
+    func handle(_ m: PageMessage) {
+        #if DEBUG
+        log.debug("message \(m.type, privacy: .public) page \(m.page ?? -1, privacy: .public)/\(m.pages ?? -1, privacy: .public)")
+        #endif
+        switch m.type {
+        case "ready", "page":
+            page = m.page ?? 0
+            pages = max(1, m.pages ?? 1)
+            progression = m.progression ?? 0
+            Positions.save(spine: spine, progression: progression, for: bookID)
+            if m.type == "ready", firstPageMs == nil {
+                let d = ContinuousClock.now - openedAt
+                let ms = Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
+                firstPageMs = ms
+                log.info("first page after \(ms, format: .fixed(precision: 1), privacy: .public) ms")
+            }
+        case "boundary":
+            if m.dir == "next" {
+                if spine + 1 < book.info.spine.count { load(spine: spine + 1, fragment: "rp=0") }
+            } else if spine > 0 {
+                load(spine: spine - 1, fragment: "rp=end")
+            }
+        case "menu":
+            showsControls.toggle()
+        case "link":
+            if let href = m.href { go(to: href) }
+        case "external":
+            if let href = m.href, let url = URL(string: href), ["http", "https", "mailto"].contains(url.scheme ?? "") {
+                externalLink = url
+            }
+        default:
+            break
+        }
+    }
+}
+
+/// Reading positions and settings, on this device only (UserDefaults, Required Reason CA92.1).
+/// Sync comes in a later phase.
+enum Positions {
+    struct Saved { let spine: Int; let progression: Double }
+
+    static func position(for id: String) -> Saved? {
+        guard let s = UserDefaults.standard.string(forKey: "position." + id) else { return nil }
+        let parts = s.split(separator: "|")
+        guard parts.count == 2, let spine = Int(parts[0]), let p = Double(parts[1]) else { return nil }
+        return Saved(spine: spine, progression: p)
+    }
+
+    static func save(spine: Int, progression: Double, for id: String) {
+        UserDefaults.standard.set("\(spine)|\(progression)", forKey: "position." + id)
+    }
+
+    static func settings() -> ReadingSettings {
+        guard let d = UserDefaults.standard.data(forKey: "settings"),
+              let s = try? JSONDecoder().decode(ReadingSettings.self, from: d) else { return ReadingSettings() }
+        return s
+    }
+
+    static func saveSettings(_ s: ReadingSettings) {
+        UserDefaults.standard.set(try? JSONEncoder().encode(s), forKey: "settings")
+    }
+}

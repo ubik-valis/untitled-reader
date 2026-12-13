@@ -1,0 +1,185 @@
+//! The C interface used by the Apple apps (Swift), Windows (C#, P/Invoke) and Linux.
+//! See `include/reader_core.h`.
+//!
+//! Rules:
+//! - Every function catches panics; a panic never crosses into the platform app.
+//! - Strings passed in are UTF-8 and NUL-terminated. Strings and byte buffers passed out are
+//!   owned by the caller and freed with `rc_string_free` / `rc_bytes_free`.
+//! - A book handle is freed once with `rc_book_free`. Handles can be used from any thread.
+
+use crate::epub::Book;
+use crate::settings::Settings;
+use std::cell::RefCell;
+use std::ffi::{CStr, CString, c_char};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr;
+
+thread_local! {
+    static LAST_ERROR: RefCell<Option<CString>> = const { RefCell::new(None) };
+}
+
+fn set_error(msg: String) {
+    let c = CString::new(msg.replace('\0', " ")).unwrap_or_default();
+    LAST_ERROR.with(|e| *e.borrow_mut() = Some(c));
+}
+
+/// SAFETY: `s` must be null or a valid NUL-terminated string.
+unsafe fn str_in<'a>(s: *const c_char) -> Option<&'a str> {
+    if s.is_null() {
+        return None;
+    }
+    unsafe { CStr::from_ptr(s) }.to_str().ok()
+}
+
+fn string_out(s: String) -> *mut c_char {
+    CString::new(s.replace('\0', " ")).map(CString::into_raw).unwrap_or(ptr::null_mut())
+}
+
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(f)) {
+        Ok(v) => v,
+        Err(_) => {
+            set_error("internal error in the reader core".into());
+            fallback
+        }
+    }
+}
+
+/// A buffer handed to the platform app.
+#[repr(C)]
+pub struct RcBytes {
+    pub data: *mut u8,
+    pub len: usize,
+    /// Media type, e.g. `application/xhtml+xml`. Freed together with the buffer.
+    pub mime: *mut c_char,
+}
+
+impl RcBytes {
+    fn empty() -> RcBytes {
+        RcBytes { data: ptr::null_mut(), len: 0, mime: ptr::null_mut() }
+    }
+}
+
+/// The last error on this thread, or null. Valid until the next call on this thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_last_error() -> *const c_char {
+    LAST_ERROR.with(|e| e.borrow().as_ref().map_or(ptr::null(), |c| c.as_ptr()))
+}
+
+/// The core's version. Static; don't free.
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_version() -> *const c_char {
+    static V: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
+    V.as_ptr() as *const c_char
+}
+
+/// Open the EPUB at `path`. `origin` is where the web view will load it from, e.g.
+/// `https://book.local` or `readerbook://book`. Null on failure (see `rc_last_error`).
+///
+/// # Safety
+/// `path` and `origin` must be valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_open(path: *const c_char, origin: *const c_char) -> *mut Book {
+    guard(ptr::null_mut(), || {
+        let (Some(path), Some(origin)) = (unsafe { str_in(path) }, unsafe { str_in(origin) }) else {
+            set_error("missing path or origin".into());
+            return ptr::null_mut();
+        };
+        match Book::open_path(path, origin) {
+            Ok(b) => Box::into_raw(Box::new(b)),
+            Err(e) => {
+                set_error(e.to_string());
+                ptr::null_mut()
+            }
+        }
+    })
+}
+
+/// # Safety
+/// `book` must come from `rc_book_open` and not be used afterwards.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_free(book: *mut Book) {
+    if !book.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(book) })));
+    }
+}
+
+/// The book's metadata, reading order and contents as JSON (see `crate::json`).
+///
+/// # Safety
+/// `book` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_metadata_json(book: *const Book) -> *mut c_char {
+    guard(ptr::null_mut(), || match unsafe { book.as_ref() } {
+        Some(b) => string_out(crate::json::metadata(&b.meta)),
+        None => ptr::null_mut(),
+    })
+}
+
+/// Answer a web view request: the bytes and media type for the URL path `path`.
+/// An empty buffer (null `data`) means "not found"; see `rc_last_error`.
+///
+/// # Safety
+/// `book` must be a live handle, `path` a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_resource(book: *const Book, path: *const c_char) -> RcBytes {
+    guard(RcBytes::empty(), || {
+        let (Some(b), Some(path)) = (unsafe { book.as_ref() }, unsafe { str_in(path) }) else {
+            return RcBytes::empty();
+        };
+        match b.resource(path) {
+            Ok((bytes, mime)) => {
+                let mut boxed = bytes.into_boxed_slice();
+                let out = RcBytes { data: boxed.as_mut_ptr(), len: boxed.len(), mime: string_out(mime) };
+                std::mem::forget(boxed);
+                out
+            }
+            Err(e) => {
+                set_error(e.to_string());
+                RcBytes::empty()
+            }
+        }
+    })
+}
+
+/// Change how pages look; `settings` is `key=value;…` (font_size, line_height, margin,
+/// max_line, theme=paper|sepia|night, justify=0|1, hyphenate=0|1).
+///
+/// # Safety
+/// `book` must be a live handle, `settings` a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_set_settings(book: *const Book, settings: *const c_char) {
+    guard((), || {
+        if let (Some(b), Some(s)) = (unsafe { book.as_ref() }, unsafe { str_in(settings) }) {
+            b.set_settings(Settings::parse(s));
+        }
+    })
+}
+
+/// How far through the whole book a place is, 0 to 1.
+///
+/// # Safety
+/// `book` must be a live handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_total_progression(book: *const Book, spine_index: u32, progression: f64) -> f64 {
+    guard(0.0, || unsafe { book.as_ref() }.map_or(0.0, |b| b.total_progression(spine_index as usize, progression)))
+}
+
+/// # Safety
+/// `bytes` must come from `rc_book_resource` and be freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_bytes_free(bytes: RcBytes) {
+    if !bytes.data.is_null() {
+        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(bytes.data, bytes.len)) });
+    }
+    unsafe { rc_string_free(bytes.mime) };
+}
+
+/// # Safety
+/// `s` must come from this library and be freed once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(unsafe { CString::from_raw(s) });
+    }
+}

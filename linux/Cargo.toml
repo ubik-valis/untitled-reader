@@ -1,0 +1,20 @@
+[package]
+name = "untitled-reader"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "Apache-2.0"
+description = "The Linux app: GTK 4 and WebKitGTK on the shared reader core"
+publish = false
+
+[dependencies]
+reader_core = { path = "../core" }
+# gtk-rs bindings (MIT). They link the system's GTK 4 and WebKitGTK 6 (LGPL-2.1+) dynamically;
+# nothing of those libraries is copied or bundled (see COMPLIANCE.md).
+gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
+webkit = { package = "webkit6", version = "0.5" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

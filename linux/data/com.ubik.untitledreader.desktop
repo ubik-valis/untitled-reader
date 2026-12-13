@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Untitled Reader
+Comment=Read EPUB books
+Exec=untitled-reader
+Icon=com.ubik.untitledreader
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/epub+zip;

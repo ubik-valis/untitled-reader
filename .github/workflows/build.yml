@@ -1,0 +1,198 @@
+# Builds and tests every platform. Called by ci.yml (every push and pull request) and by
+# release.yml (version tags), which also keeps the packaged apps.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      package:
+        description: Package the apps for download
+        type: boolean
+        default: false
+      version:
+        description: Version for the packages (without the leading v)
+        type: string
+        default: "0.0.0-dev"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  core:
+    name: Core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust toolchain
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - name: Clippy
+        run: cargo clippy --manifest-path core/Cargo.toml --all-targets --features jni -- -D warnings
+      - name: Tests
+        run: cargo test --manifest-path core/Cargo.toml --features jni
+      - name: WebAssembly check
+        if: runner.os == 'Linux'
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --manifest-path core/Cargo.toml --lib --target wasm32-unknown-unknown
+      - name: Licences
+        if: runner.os == 'Linux'
+        run: scripts/licences.sh core/Cargo.toml linux/Cargo.toml
+      - name: Page script syntax
+        if: runner.os == 'Linux'
+        run: node --check reader-js/reader.js
+
+  apple:
+    name: Apple (iOS, macOS)
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v5
+      - name: Tools
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin x86_64-apple-darwin
+          brew install xcodegen
+      - name: Core framework
+        run: scripts/build-apple-core.sh
+      - name: Project
+        run: cd apple && xcodegen
+      - name: Mac app tests
+        run: |
+          cd apple
+          xcodebuild -project UntitledReader.xcodeproj -scheme ReaderMac -destination 'platform=macOS' \
+            -derivedDataPath build/dd CODE_SIGN_IDENTITY=- test
+      - name: iPhone and iPad app
+        run: |
+          cd apple
+          xcodebuild -project UntitledReader.xcodeproj -scheme ReaderiOS -configuration Release \
+            -destination 'generic/platform=iOS Simulator' -derivedDataPath build/dd \
+            CODE_SIGNING_ALLOWED=NO build
+      - name: Package Mac app
+        if: inputs.package
+        run: |
+          cd apple
+          xcodebuild -project UntitledReader.xcodeproj -scheme ReaderMac -configuration Release \
+            -destination 'generic/platform=macOS' -derivedDataPath build/release \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO CODE_SIGN_IDENTITY=- \
+            MARKETING_VERSION=${{ inputs.version }} build
+          mkdir -p ../dist
+          ditto -c -k --keepParent build/release/Build/Products/Release/UntitledReader.app \
+            ../dist/UntitledReader-${{ inputs.version }}-macOS-universal.zip
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: macos
+          path: dist/*
+
+  android:
+    name: Android
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - name: Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+      - name: Core library
+        run: |
+          rustup update stable --no-self-update && rustup default stable
+          rustup target add aarch64-linux-android x86_64-linux-android
+          scripts/build-android-core.sh
+      - name: App
+        run: gradle -p android assembleDebug -PversionName=${{ inputs.version }}
+      - name: Package
+        if: inputs.package
+        run: |
+          mkdir -p dist
+          cp android/app/build/outputs/apk/debug/app-debug.apk dist/UntitledReader-${{ inputs.version }}-android-test.apk
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: android
+          path: dist/*
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "10.0.x"
+      - name: Core library
+        shell: pwsh
+        run: |
+          rustup update stable --no-self-update; rustup default stable
+          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
+          ./scripts/build-windows-core.ps1
+      - name: Binding tests
+        run: dotnet test windows/Reader.Tests/Reader.Tests.csproj
+      - name: App
+        run: dotnet build windows/Reader/Reader.csproj -c Release -p:Platform=x64
+      - name: Package
+        if: inputs.package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          foreach ($p in @(@{rid="win-x64"; plat="x64"}, @{rid="win-arm64"; plat="ARM64"})) {
+            dotnet publish windows/Reader/Reader.csproj -c Release -r $($p.rid) -p:Platform=$($p.plat) `
+              -p:Version=${{ inputs.version }} -o "out/$($p.rid)"
+            if ($LASTEXITCODE -ne 0) { throw "publish failed" }
+            Compress-Archive -Path "out/$($p.rid)/*" -DestinationPath "dist/UntitledReader-${{ inputs.version }}-windows-$($p.plat.ToLower()).zip"
+          }
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: windows
+          path: dist/*
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            os: ubuntu-24.04
+          - arch: aarch64
+            os: ubuntu-24.04-arm
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Libraries
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libgtk-4-dev libwebkitgtk-6.0-dev
+      - name: Rust toolchain
+        run: rustup update stable --no-self-update && rustup default stable && rustup component add clippy
+      - name: Clippy
+        run: cargo clippy --manifest-path linux/Cargo.toml -- -D warnings
+      - name: Tests
+        run: cargo test --manifest-path linux/Cargo.toml
+      - name: Package
+        if: inputs.package
+        run: |
+          cargo build --manifest-path linux/Cargo.toml --release
+          name=UntitledReader-${{ inputs.version }}-linux-${{ matrix.arch }}
+          mkdir -p "pkg/$name/bin" "pkg/$name/share/applications" "pkg/$name/share/untitled-reader" dist
+          cp linux/target/release/untitled-reader "pkg/$name/bin/"
+          cp samples/long-sample.epub "pkg/$name/share/untitled-reader/"
+          cp linux/data/com.ubik.untitledreader.desktop "pkg/$name/share/applications/"
+          cp -r linux/data/icons "pkg/$name/share/"
+          cp LICENSE NOTICE linux/INSTALL.md "pkg/$name/"
+          tar -C pkg -czf "dist/$name.tar.gz" "$name"
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*

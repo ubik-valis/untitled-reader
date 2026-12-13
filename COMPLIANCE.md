@@ -1,0 +1,22 @@
+# Compliance log
+
+Short notes on decisions that touch privacy, licences, names, money, AI or legal texts.
+Newest first. Not legal advice.
+
+## 2026-12-13: Phase 0 (first test builds)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Name and icon | App name "Untitled Reader", repository `untitled-reader`, bundle IDs `com.ubik.untitledreader*` and the icon in `design/` are **placeholders/drafts**. | Trademark (MarkenG), Apple 5.2 | Owner decides the final name and icon after searching DPMAregister, EUIPO and the app stores. The icon is an original drawing, no SF Symbols, not based on any other app. |
+| Licence | The project is published under Apache-2.0. | UrhG, permissive licences only | Chosen by the owner. |
+| Dependencies | Rust: `zip` (MIT), `roxmltree` (MIT/Apache-2.0), `jni-sys` (MIT/Apache-2.0), gtk-rs crates (MIT). .NET: Windows App SDK and WebView2 (MIT). Test tools: xunit (Apache-2.0), Microsoft.NET.Test.Sdk (MIT). | Permissive only; GPL/LGPL needs the owner | `scripts/licences.sh` fails the build on any other Rust licence. UniFFI (MPL-2.0) was **not** used; the core has a hand-written C and JNI interface instead. |
+| LGPL libraries | The Linux app links the system's GTK 4 and WebKitGTK (LGPL-2.1+) **dynamically**. Nothing is copied, changed or bundled; users install them from their distribution. | GPL/LGPL check | Dynamic linking against system libraries meets the LGPL without extra duties for our code. **Open for owner confirmation.** |
+| Privacy | No accounts, no servers, no analytics, no ads, no third-party SDKs. The apps make no network requests: book pages are served from inside the app, each chapter carries a content security policy (`connect-src 'none'`), and the Android app has no internet permission. Settings and reading positions stay on the device. | DSGVO, TDDDG § 25, Apple 5.1 | Nothing to declare beyond UserDefaults. |
+| Privacy manifest | `apple/Shared/PrivacyInfo.xcprivacy`: no tracking, no collected data, UserDefaults with reason `CA92.1`. | Apple privacy manifest | Done. |
+| Android backup | Backup and device transfer are switched off for now. | Data minimisation | Revisit when sync arrives. |
+| DRM | Protected books (Adobe ADEPT, Apple FairPlay, Readium LCP, non-font encryption) are refused, never decrypted. | UrhG § 95a | Done in the core; tested. |
+| Book content | Book scripts are removed and blocked; links to the web open only after the user confirms. | Security | Done. |
+| Export compliance | `ITSAppUsesNonExemptEncryption = NO`: the apps contain no cryptography of their own. | Export rules | Revisit when encrypted sync arrives. |
+| Downloads | GitHub pre-releases with **unsigned** test builds for macOS, Windows, Linux and Android (debug-signed APK). No iOS download. | Product liability (ProdHaftG from 09.12.2026), CRA | Marked as test builds; checksums published. Signing comes with the store releases. |
+| Impressum and privacy policy | Not part of this repository yet. | § 5 DDG, DSGVO | Needed before any store release; owner to provide. |
+| Private code | Nothing from the owner's other, private projects is included. | Owner instruction | Checked with a text search before publishing. |

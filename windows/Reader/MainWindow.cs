@@ -1,0 +1,360 @@
+using System.Diagnostics;
+using System.Text.Json;
+using Microsoft.UI;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.Web.WebView2.Core;
+using Windows.Storage.Pickers;
+using Windows.Storage.Streams;
+
+namespace UntitledReader;
+
+/// <summary>
+/// The whole app in one window: the library, and the reading view for an open book.
+/// Every request the web view makes for https://book.local/… is answered by the core from
+/// inside the book; nothing else is loaded. The shared page script reports back with messages.
+/// </summary>
+public sealed class MainWindow : Window
+{
+    private readonly Grid library = new();
+    private readonly ListView books = new() { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true };
+    private readonly TextBlock empty = new() { Text = "No books yet. Import an EPUB, or add the sample book.", Margin = new Thickness(24) };
+
+    private readonly Grid reader = new() { Visibility = Visibility.Collapsed };
+    private readonly WebView2 web = new();
+    private readonly TextBlock footer = new() { FontSize = 12, Margin = new Thickness(24, 4, 24, 8) };
+    private readonly StackPanel controls = new() { Orientation = Orientation.Horizontal, Spacing = 8, Padding = new Thickness(12), Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom };
+
+    private CoreBook? book;
+    private string bookId = "";
+    private int spine, page, pages = 1;
+    private double progression;
+    private bool webReady;
+    private readonly Stopwatch opened = new();
+    private readonly State state = State.Load();
+
+    public MainWindow()
+    {
+        Title = "Untitled Reader";
+        try { AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico")); } catch { }
+
+        // Library
+        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(16) };
+        var heading = new TextBlock { Text = "Library", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 0, 24, 0) };
+        var import = new Button { Content = "Import EPUB…" };
+        import.Click += async (_, _) => await ImportAsync();
+        var sample = new Button { Content = "Add Sample Book" };
+        sample.Click += (_, _) => AddSample();
+        bar.Children.Add(heading);
+        bar.Children.Add(import);
+        bar.Children.Add(sample);
+        library.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        library.RowDefinitions.Add(new RowDefinition());
+        library.Children.Add(bar);
+        Grid.SetRow(books, 1);
+        Grid.SetRow(empty, 1);
+        library.Children.Add(books);
+        library.Children.Add(empty);
+        books.ItemClick += async (_, e) => await OpenAsync(((BookFile)e.ClickedItem).Path);
+
+        // Reader
+        reader.RowDefinitions.Add(new RowDefinition());
+        reader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        reader.Children.Add(web);
+        Grid.SetRow(footer, 1);
+        reader.Children.Add(footer);
+        controls.Children.Add(MakeButton("Library", "Back to the library", CloseBook));
+        controls.Children.Add(MakeButton("Contents", "Table of contents", ShowContents));
+        controls.Children.Add(MakeButton("A−", "Smaller text", () => Change(state.Settings with { FontSize = Math.Max(12, state.Settings.FontSize - 1) })));
+        controls.Children.Add(MakeButton("A+", "Larger text", () => Change(state.Settings with { FontSize = Math.Min(40, state.Settings.FontSize + 1) })));
+        controls.Children.Add(MakeButton("Theme", "Next theme", () => Change(state.Settings with { Theme = (Theme)(((int)state.Settings.Theme + 1) % 3) })));
+        controls.Background = new SolidColorBrush(ColorHelper.FromArgb(235, 240, 240, 240));
+        controls.CornerRadius = new CornerRadius(8);
+        controls.Margin = new Thickness(0, 0, 0, 36);
+        reader.Children.Add(controls);
+        reader.KeyDown += OnKey;
+
+        var root = new Grid();
+        root.Children.Add(library);
+        root.Children.Add(reader);
+        Content = root;
+        Closed += (_, _) => book?.Dispose();
+        Reload();
+    }
+
+    private static Button MakeButton(string label, string name, Action action)
+    {
+        var b = new Button { Content = label };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, name);
+        b.Click += (_, _) => action();
+        return b;
+    }
+
+    private static string Folder
+    {
+        get
+        {
+            var dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UntitledReader");
+            Directory.CreateDirectory(Path.Combine(dir, "Books"));
+            return dir;
+        }
+    }
+
+    private static string BooksFolder => Path.Combine(Folder, "Books");
+
+    private void Reload()
+    {
+        var files = Directory.GetFiles(BooksFolder, "*.epub").OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase).ToList();
+        books.ItemsSource = files.Select(f => new BookFile(f)).ToList();
+        empty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task ImportAsync()
+    {
+        var picker = new FileOpenPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        picker.FileTypeFilter.Add(".epub");
+        var files = await picker.PickMultipleFilesAsync();
+        foreach (var f in files) CopyIn(f.Path);
+        Reload();
+    }
+
+    private void AddSample()
+    {
+        CopyIn(Path.Combine(AppContext.BaseDirectory, "long-sample.epub"));
+        Reload();
+    }
+
+    /// <summary>Copies next to the destination first, so a cut-off copy never looks like a book.</summary>
+    private void CopyIn(string source)
+    {
+        var dest = Path.Combine(BooksFolder, Path.GetFileName(source));
+        var temp = Path.Combine(BooksFolder, ".incoming-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            File.Copy(source, temp);
+            File.Move(temp, dest, overwrite: true);
+        }
+        catch (Exception e)
+        {
+            File.Delete(temp);
+            _ = new ContentDialog { Title = "Can't add the book", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot }.ShowAsync();
+        }
+    }
+
+    private async Task OpenAsync(string path)
+    {
+        try
+        {
+            book = CoreBook.Open(path);
+        }
+        catch (Exception e)
+        {
+            await new ContentDialog { Title = "Can't open the book", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot }.ShowAsync();
+            return;
+        }
+        opened.Restart();
+        bookId = Path.GetFileName(path);
+        book.Apply(state.Settings);
+        library.Visibility = Visibility.Collapsed;
+        reader.Visibility = Visibility.Visible;
+        ApplyColors();
+        await EnsureWebAsync();
+        var (savedSpine, savedProgression) = state.Positions.TryGetValue(bookId, out var p) ? (p.Spine, p.Progression) : (0, 0.0);
+        Load(Math.Clamp(savedSpine, 0, book.Spine.Count - 1), $"rp={savedProgression.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+    }
+
+    private void CloseBook()
+    {
+        controls.Visibility = Visibility.Collapsed;
+        reader.Visibility = Visibility.Collapsed;
+        library.Visibility = Visibility.Visible;
+        if (webReady) web.CoreWebView2.Navigate("about:blank");
+        book?.Dispose();
+        book = null;
+    }
+
+    private async Task EnsureWebAsync()
+    {
+        if (webReady) return;
+        var data = Path.Combine(Folder, "WebView2");
+        var env = await CoreWebView2Environment.CreateWithOptionsAsync(null, data, new CoreWebView2EnvironmentOptions());
+        await web.EnsureCoreWebView2Async(env);
+        var core = web.CoreWebView2;
+        var s = core.Settings;
+        s.AreDefaultContextMenusEnabled = false;
+        s.IsStatusBarEnabled = false;
+        s.IsZoomControlEnabled = false;
+        s.IsGeneralAutofillEnabled = false;
+        s.IsPasswordAutosaveEnabled = false;
+        s.AreBrowserAcceleratorKeysEnabled = false;
+#if !DEBUG
+        s.AreDevToolsEnabled = false;
+#endif
+        core.AddWebResourceRequestedFilter(CoreBook.Origin + "/*", CoreWebView2WebResourceContext.All);
+        core.WebResourceRequested += OnResource;
+        core.NavigationStarting += (_, e) =>
+        {
+            if (!e.Uri.StartsWith(CoreBook.Origin + "/", StringComparison.Ordinal) && e.Uri != "about:blank") e.Cancel = true;
+        };
+        core.NewWindowRequested += (_, e) => e.Handled = true;
+        core.WebMessageReceived += (_, e) => Handle(e.TryGetWebMessageAsString());
+        webReady = true;
+    }
+
+    private void OnResource(CoreWebView2 sender, CoreWebView2WebResourceRequestedEventArgs e)
+    {
+        var path = Uri.UnescapeDataString(new Uri(e.Request.Uri).AbsolutePath);
+        var found = book?.Resource(path);
+        if (found is null)
+        {
+            e.Response = sender.Environment.CreateWebResourceResponse(null, 404, "Not Found", "");
+            return;
+        }
+        var stream = new InMemoryRandomAccessStream();
+        using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+        {
+            writer.WriteBytes(found.Value.Bytes);
+            writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+            writer.DetachStream();
+        }
+        stream.Seek(0);
+        e.Response = sender.Environment.CreateWebResourceResponse(stream, 200, "OK",
+            $"Content-Type: {found.Value.Mime}\r\nCache-Control: no-store");
+    }
+
+    private void Load(int index, string fragment)
+    {
+        if (book is null || index < 0 || index >= book.Spine.Count) return;
+        spine = index;
+        var href = string.Join('/', book.Spine[index].Split('/').Select(Uri.EscapeDataString));
+        web.CoreWebView2.Navigate($"{CoreBook.Origin}/{href}#{fragment}");
+    }
+
+    private void Go(string href)
+    {
+        if (book?.SpineIndex(href) is not int i) return;
+        var hash = href.Contains('#') ? href[(href.IndexOf('#') + 1)..] : "rp=0";
+        Load(i, hash);
+    }
+
+    private void Change(ReadingSettings s)
+    {
+        state.Settings = s;
+        state.Save();
+        book?.Apply(s);
+        ApplyColors();
+        _ = web.CoreWebView2?.ExecuteScriptAsync("reader.restyle()");
+    }
+
+    private void ApplyColors()
+    {
+        var (bg, fg) = state.Settings.Theme switch
+        {
+            Theme.Sepia => (ColorHelper.FromArgb(255, 0xF4, 0xEC, 0xD8), ColorHelper.FromArgb(255, 0x66, 0x54, 0x3F)),
+            Theme.Night => (ColorHelper.FromArgb(255, 0, 0, 0), ColorHelper.FromArgb(255, 0x9E, 0x9E, 0x9E)),
+            _ => (ColorHelper.FromArgb(255, 255, 255, 255), ColorHelper.FromArgb(255, 0x5C, 0x5C, 0x5C)),
+        };
+        reader.Background = new SolidColorBrush(bg);
+        web.DefaultBackgroundColor = bg;
+        footer.Foreground = new SolidColorBrush(fg);
+    }
+
+    private async void ShowContents()
+    {
+        if (book is null) return;
+        var list = new ListView { IsItemClickEnabled = true, MaxHeight = 480 };
+        list.ItemsSource = book.Toc.Select(t => new string(' ', t.Depth * 4) + t.Title).ToList();
+        var dialog = new ContentDialog { Title = "Contents", Content = list, CloseButtonText = "Close", XamlRoot = Content.XamlRoot };
+        list.ItemClick += (_, e) =>
+        {
+            var i = ((List<string>)list.ItemsSource).IndexOf((string)e.ClickedItem);
+            dialog.Hide();
+            controls.Visibility = Visibility.Collapsed;
+            if (i >= 0) Go(book.Toc[i].Href);
+        };
+        await dialog.ShowAsync();
+    }
+
+    private void OnKey(object sender, KeyRoutedEventArgs e)
+    {
+        if (e.Key == Windows.System.VirtualKey.Escape) CloseBook();
+    }
+
+    private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href);
+
+    /// <summary>Messages from the page script; see reader-js/reader.js.</summary>
+    private async void Handle(string json)
+    {
+        Message? m;
+        try { m = JsonSerializer.Deserialize<Message>(json); } catch { return; }
+        if (m is null || book is null) return;
+        switch (m.type)
+        {
+            case "ready":
+            case "page":
+                page = m.page ?? 0;
+                pages = Math.Max(1, m.pages ?? 1);
+                progression = m.progression ?? 0;
+                state.Positions[bookId] = new Position(spine, progression);
+                state.Save();
+                footer.Text = $"Page {page + 1} of {pages}   {book.TotalProgression(spine, progression):P0}";
+                if (m.type == "ready" && opened.IsRunning)
+                {
+                    Debug.WriteLine($"first page after {opened.Elapsed.TotalMilliseconds:F1} ms");
+                    opened.Stop();
+                }
+                break;
+            case "boundary":
+                if (m.dir == "next") { if (spine + 1 < book.Spine.Count) Load(spine + 1, "rp=0"); }
+                else if (spine > 0) Load(spine - 1, "rp=end");
+                break;
+            case "menu":
+                controls.Visibility = controls.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
+                break;
+            case "link":
+                if (m.href is not null) Go(m.href);
+                break;
+            case "external":
+                if (m.href is not null && Uri.TryCreate(m.href, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto")
+                {
+                    var answer = await new ContentDialog { Title = "Open this link in your browser?", Content = uri.ToString(), PrimaryButtonText = "Open", CloseButtonText = "Cancel", XamlRoot = Content.XamlRoot }.ShowAsync();
+                    if (answer == ContentDialogResult.Primary) await Windows.System.Launcher.LaunchUriAsync(uri);
+                }
+                break;
+        }
+    }
+}
+
+/// <summary>A book in the list, shown by its file name.</summary>
+public sealed record BookFile(string Path)
+{
+    public override string ToString() => System.IO.Path.GetFileNameWithoutExtension(Path);
+}
+
+public sealed record Position(int Spine, double Progression);
+
+/// <summary>Settings and reading positions, in a small file on this computer only.</summary>
+public sealed class State
+{
+    public ReadingSettings Settings { get; set; } = new();
+    public Dictionary<string, Position> Positions { get; set; } = new();
+
+    private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UntitledReader", "state.json");
+
+    public static State Load()
+    {
+        try { return JsonSerializer.Deserialize<State>(File.ReadAllText(FilePath)) ?? new State(); }
+        catch { return new State(); }
+    }
+
+    public void Save()
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+        var temp = FilePath + ".tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(this));
+        File.Move(temp, FilePath, overwrite: true);
+    }
+}

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Tests the C# binding (Reader/CoreBook.cs) against the real core, without the window. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\Reader\CoreBook.cs" Link="CoreBook.cs" />
+    <None Include="..\..\samples\long-sample.epub" Link="long-sample.epub" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\Reader\native\x64\reader_core.dll" Link="reader_core.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\Reader\native\x64\reader_core.dll')" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Test tools only, not shipped: Microsoft.NET.Test.Sdk (MIT), xunit (Apache-2.0). -->
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.*" />
+    <PackageReference Include="xunit" Version="2.*" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.*" />
+  </ItemGroup>
+</Project>

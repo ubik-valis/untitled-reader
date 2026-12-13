@@ -1,0 +1,165 @@
+//! Messages from the shared page script (reader-js/reader.js): small flat JSON objects such as
+//! {"type":"page","page":3,"pages":42,"progression":0.07}. Read here without a JSON library.
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Message {
+    pub kind: String,
+    pub page: Option<i64>,
+    pub pages: Option<i64>,
+    pub progression: Option<f64>,
+    pub dir: Option<String>,
+    pub href: Option<String>,
+}
+
+impl Message {
+    pub fn parse(json: &str) -> Option<Message> {
+        let mut m = Message::default();
+        let mut p = Parser { s: json.as_bytes(), i: 0 };
+        p.ws();
+        p.eat(b'{')?;
+        loop {
+            p.ws();
+            if p.eat(b'}').is_some() {
+                break;
+            }
+            let key = p.string()?;
+            p.ws();
+            p.eat(b':')?;
+            p.ws();
+            match p.peek()? {
+                b'"' => {
+                    let v = p.string()?;
+                    match key.as_str() {
+                        "type" => m.kind = v,
+                        "dir" => m.dir = Some(v),
+                        "href" => m.href = Some(v),
+                        _ => {}
+                    }
+                }
+                _ => {
+                    let v = p.number_or_word()?;
+                    match key.as_str() {
+                        "page" => m.page = v.parse().ok(),
+                        "pages" => m.pages = v.parse().ok(),
+                        "progression" => m.progression = v.parse().ok(),
+                        _ => {}
+                    }
+                }
+            }
+            p.ws();
+            if p.eat(b',').is_none() {
+                p.ws();
+                p.eat(b'}')?;
+                break;
+            }
+        }
+        if m.kind.is_empty() { None } else { Some(m) }
+    }
+}
+
+struct Parser<'a> {
+    s: &'a [u8],
+    i: usize,
+}
+
+impl Parser<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.s.get(self.i).copied()
+    }
+
+    fn eat(&mut self, c: u8) -> Option<()> {
+        if self.peek() == Some(c) {
+            self.i += 1;
+            Some(())
+        } else {
+            None
+        }
+    }
+
+    fn ws(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.i += 1;
+        }
+    }
+
+    fn number_or_word(&mut self) -> Option<String> {
+        let start = self.i;
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || matches!(c, b'-' | b'+' | b'.')) {
+            self.i += 1;
+        }
+        (self.i > start).then(|| String::from_utf8_lossy(&self.s[start..self.i]).into_owned())
+    }
+
+    fn string(&mut self) -> Option<String> {
+        self.eat(b'"')?;
+        let mut out: Vec<u16> = Vec::new();
+        let mut bytes: Vec<u8> = Vec::new();
+        loop {
+            let c = self.peek()?;
+            self.i += 1;
+            match c {
+                b'"' => break,
+                b'\\' => {
+                    let e = self.peek()?;
+                    self.i += 1;
+                    let ch = match e {
+                        b'n' => Some('\n'),
+                        b't' => Some('\t'),
+                        b'r' => Some('\r'),
+                        b'b' => Some('\u{8}'),
+                        b'f' => Some('\u{c}'),
+                        b'u' => {
+                            let hex = std::str::from_utf8(self.s.get(self.i..self.i + 4)?).ok()?;
+                            self.i += 4;
+                            flush(&mut bytes, &mut out);
+                            out.push(u16::from_str_radix(hex, 16).ok()?);
+                            None
+                        }
+                        other => Some(other as char),
+                    };
+                    if let Some(ch) = ch {
+                        let mut buf = [0u8; 4];
+                        bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                    }
+                }
+                _ => bytes.push(c),
+            }
+        }
+        flush(&mut bytes, &mut out);
+        Some(String::from_utf16_lossy(&out))
+    }
+}
+
+fn flush(bytes: &mut Vec<u8>, out: &mut Vec<u16>) {
+    if !bytes.is_empty() {
+        out.extend(String::from_utf8_lossy(bytes).encode_utf16());
+        bytes.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_a_page_message() {
+        let m = Message::parse(r#"{"type":"page","page":3,"pages":42,"progression":0.0714,"ms":120}"#).unwrap();
+        assert_eq!(m.kind, "page");
+        assert_eq!(m.page, Some(3));
+        assert_eq!(m.pages, Some(42));
+        assert!((m.progression.unwrap() - 0.0714).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reads_strings_with_escapes() {
+        let m = Message::parse(r#"{ "type" : "link", "href" : "Text\/ch 2.xhtml#né😀\"" }"#).unwrap();
+        assert_eq!(m.href.as_deref(), Some("Text/ch 2.xhtml#né😀\""));
+    }
+
+    #[test]
+    fn rejects_garbage() {
+        assert_eq!(Message::parse("nope"), None);
+        assert_eq!(Message::parse(r#"{"page":1}"#), None);
+        assert_eq!(Message::parse(r#"{"type":"page""#), None);
+    }
+}

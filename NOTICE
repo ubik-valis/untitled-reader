@@ -1,0 +1,8 @@
+Untitled Reader (working title)
+Copyright 2026 The Untitled Reader authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It includes third-party software under permissive licences; see ASSETS.md for the list and
+their licences. The Linux app links the system's GTK 4 and WebKitGTK libraries (LGPL-2.1 or
+later) dynamically; they are not included in this product.
