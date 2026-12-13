@@ -73,12 +73,11 @@ impl State {
                 "font_size" => s.font_size = v.parse().unwrap_or(19).clamp(12, 40),
                 "theme" => s.theme = Theme::from_key(v),
                 _ => {
-                    if let Some(id) = k.strip_prefix("position.") {
-                        if let Some((sp, p)) = v.split_once('|') {
-                            if let (Ok(sp), Ok(p)) = (sp.parse(), p.parse()) {
-                                s.positions.insert(id.to_string(), (sp, p));
-                            }
-                        }
+                    if let Some(id) = k.strip_prefix("position.")
+                        && let Some((sp, p)) = v.split_once('|')
+                        && let (Ok(sp), Ok(p)) = (sp.parse(), p.parse())
+                    {
+                        s.positions.insert(id.to_string(), (sp, p));
                     }
                 }
             }

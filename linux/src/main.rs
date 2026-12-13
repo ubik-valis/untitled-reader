@@ -167,13 +167,13 @@ fn make_web_view() -> webkit::WebView {
         settings.set_enable_page_cache(false);
     }
     web.connect_decide_policy(|_, decision, kind| {
-        if kind == webkit::PolicyDecisionType::NavigationAction || kind == webkit::PolicyDecisionType::NewWindowAction {
-            if let Some(nav) = decision.downcast_ref::<webkit::NavigationPolicyDecision>() {
-                let uri = nav.navigation_action().and_then(|mut a| a.request()).and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
-                if !uri.starts_with(ORIGIN) && uri != "about:blank" {
-                    decision.ignore();
-                    return true;
-                }
+        if (kind == webkit::PolicyDecisionType::NavigationAction || kind == webkit::PolicyDecisionType::NewWindowAction)
+            && let Some(nav) = decision.downcast_ref::<webkit::NavigationPolicyDecision>()
+        {
+            let uri = nav.navigation_action().and_then(|mut a| a.request()).and_then(|r| r.uri()).map(|u| u.to_string()).unwrap_or_default();
+            if !uri.starts_with(ORIGIN) && uri != "about:blank" {
+                decision.ignore();
+                return true;
             }
         }
         false
@@ -443,16 +443,16 @@ fn handle(shared: &Shared, m: Message) {
             }
         }
         "external" => {
-            if let Some(h) = m.href {
-                if h.starts_with("https://") || h.starts_with("http://") || h.starts_with("mailto:") {
-                    let dialog = gtk::AlertDialog::builder().message("Open this link in your browser?").detail(&h).buttons(["Cancel", "Open"]).cancel_button(0).default_button(1).build();
-                    let window = shared.0.window.clone();
-                    dialog.choose(Some(&shared.0.window), gio::Cancellable::NONE, move |answer| {
-                        if matches!(answer, Ok(1)) {
-                            gtk::UriLauncher::new(&h).launch(Some(&window), gio::Cancellable::NONE, |_| {});
-                        }
-                    });
-                }
+            if let Some(h) = m.href
+                && (h.starts_with("https://") || h.starts_with("http://") || h.starts_with("mailto:"))
+            {
+                let dialog = gtk::AlertDialog::builder().message("Open this link in your browser?").detail(&h).buttons(["Cancel", "Open"]).cancel_button(0).default_button(1).build();
+                let window = shared.0.window.clone();
+                dialog.choose(Some(&shared.0.window), gio::Cancellable::NONE, move |answer| {
+                    if matches!(answer, Ok(1)) {
+                        gtk::UriLauncher::new(&h).launch(Some(&window), gio::Cancellable::NONE, |_| {});
+                    }
+                });
             }
         }
         _ => {}
