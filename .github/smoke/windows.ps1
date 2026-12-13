@@ -73,9 +73,11 @@ Shot 'opened' 8
 [W]::Click(450, 380); Shot 'controls'
 $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
 Write-Host ("buttons: " + (($script:win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c) | ForEach-Object { $_.Current.Name }) -join ' | '))
-Press 'Sepia'; Press 'Larger text'; Press 'Larger text'; Shot 'sepia-larger' 3
-Press 'Night'; Shot 'night'
-Press 'Contents'; Shot 'contents'
+# UI Automation from PowerShell doesn't see the reading controls, so these fall back to where
+# the bars put them on the 1024x768 test screen.
+Press 'Sepia' 449 660; Press 'Larger text' 587 660; Press 'Larger text' 587 660; Shot 'sepia-larger' 3
+Press 'Night' 524 660; Shot 'night'
+Press 'Contents' 862 51; Shot 'contents'
 [W]::Key(0x1B); Shot 'after-contents'
 [W]::Click(30, 380); [W]::Click(30, 380); [W]::Click(30, 380); Shot 'back-three'
 $p.CloseMainWindow() | Out-Null; Start-Sleep 3; if (-not $p.HasExited) { $p.Kill() }

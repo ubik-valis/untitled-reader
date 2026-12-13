@@ -22,7 +22,7 @@ click 860 500; shot next-page
 click 860 500; shot next-page-2
 xdotool mousemove 450 500 keydown --delay 0 Right keyup Right 2>/dev/null; shot key-right
 click 450 500; shot middle-tap-shows-bar
-press "Sepia"; press "Larger text"; press "Larger text"; shot sepia-larger 3
+press "Sepia"; press "Larger text" 594,943; press "Larger text" 594,943; shot sepia-larger 3
 press "Night"; shot night 2
 click 450 300; shot middle-tap-hides-bar
 press "Contents"; shot contents
