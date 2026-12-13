@@ -42,6 +42,12 @@ public sealed class MainWindow : Window
     private bool webReady;
     private readonly Stopwatch opened = new();
     private readonly State state = State.Load();
+    // Sync (docs/SYNC.md): the position key of the open book, and each book file's own identifier.
+    private readonly SyncManager sync;
+    private readonly SyncPage syncPage;
+    private string syncKey = "";
+    private readonly Dictionary<string, string> identifiers = new();
+    private bool syncDialogOpen;
 
     public MainWindow()
     {
@@ -58,6 +64,10 @@ public sealed class MainWindow : Window
         bar.Children.Add(heading);
         bar.Children.Add(import);
         bar.Children.Add(sample);
+        var syncButton = new Button { Content = "Sync" };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(syncButton, "Sync");
+        syncButton.Click += (_, _) => ShowSync(true);
+        bar.Children.Add(syncButton);
         library.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         library.RowDefinitions.Add(new RowDefinition());
         library.Children.Add(bar);
@@ -115,12 +125,81 @@ public sealed class MainWindow : Window
         bottomHostRef = bottomHost;
         reader.KeyDown += OnKey;
 
+        sync = new SyncManager(state, DispatcherQueue, KnownPositions);
+        sync.Finished += OnSynced;
+        syncPage = new SyncPage(this, state, sync, () => ShowSync(false)) { Visibility = Visibility.Collapsed };
+
         var root = new Grid();
         root.Children.Add(library);
         root.Children.Add(reader);
+        root.Children.Add(syncPage);
         Content = root;
-        Closed += (_, _) => book?.Dispose();
+        Closed += (_, _) =>
+        {
+            book?.Dispose();
+            sync.Dispose();
+        };
+        // Sync when the app starts and whenever it comes to the front.
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated) sync.Run();
+        };
         Reload();
+        sync.Run();
+    }
+
+    private void ShowSync(bool show)
+    {
+        if (show) syncPage.Refresh();
+        syncPage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        library.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    /// <summary>Every saved position as a sync key and value, for books still in the library.</summary>
+    private List<(string Key, string Value)> KnownPositions() =>
+        state.Positions
+            .Where(p => identifiers.ContainsKey(p.Key))
+            .Select(p => (CoreSync.BookKey(identifiers[p.Key], p.Key), CoreSync.PositionValue(p.Value.Spine, p.Value.Progression)))
+            .ToList();
+
+    private static string ThemeName(Theme t) => t.ToString().ToLowerInvariant();
+
+    /// <summary>After a sync: apply the synced theme, or ask what to do when the library changed.</summary>
+    private async void OnSynced(SyncResult result, string? theme)
+    {
+        if (result.Ok)
+        {
+            var synced = Enum.GetValues<Theme>().Where(t => ThemeName(t) == theme).Select(t => (Theme?)t).FirstOrDefault();
+            if (synced is Theme chosen && chosen != state.Settings.Theme) Change(state.Settings with { Theme = chosen });
+            return;
+        }
+        if (!result.LibraryChanged || syncDialogOpen || Content.XamlRoot is null) return;
+        syncDialogOpen = true;
+        try
+        {
+            var dialog = new ContentDialog
+            {
+                Title = "This folder holds a different library. Sync with it?",
+                PrimaryButtonText = "Sync with this folder",
+                SecondaryButtonText = "Turn off sync",
+                XamlRoot = Content.XamlRoot,
+            };
+            var answer = await dialog.ShowAsync();
+            if (answer == ContentDialogResult.Primary) sync.JoinLibrary();
+            else if (answer == ContentDialogResult.Secondary)
+            {
+                sync.TurnOff();
+                if (syncPage.Visibility == Visibility.Visible) syncPage.Refresh();
+            }
+        }
+        catch (Exception)
+        {
+            // Another dialog is open; the status line on the Sync screen still says what happened.
+        }
+        finally
+        {
+            syncDialogOpen = false;
+        }
     }
 
     private Grid? bottomHostRef;
@@ -176,7 +255,7 @@ public sealed class MainWindow : Window
         var key = $"{info.Name}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
         if (titles.TryGetValue(key, out var known)) return known;
         var title = "";
-        try { using var b = CoreBook.Open(path); title = b.Title.Trim(); } catch { }
+        try { using var b = CoreBook.Open(path); title = b.Title.Trim(); identifiers[info.Name] = b.Identifier; } catch { }
         if (title.Length == 0) title = Path.GetFileNameWithoutExtension(path);
         titles[key] = title;
         return title;
@@ -228,6 +307,8 @@ public sealed class MainWindow : Window
         }
         opened.Restart();
         bookId = Path.GetFileName(path);
+        identifiers[bookId] = book.Identifier;
+        syncKey = CoreSync.BookKey(book.Identifier, bookId);
         titleText.Text = book.Title;
         book.Apply(state.Settings);
         library.Visibility = Visibility.Collapsed;
@@ -235,6 +316,10 @@ public sealed class MainWindow : Window
         ApplyColors();
         await EnsureWebAsync();
         var (savedSpine, savedProgression) = state.Positions.TryGetValue(bookId, out var p) ? (p.Spine, p.Progression) : (0, 0.0);
+        // The synced position is the newest from any device.
+        if (CoreSync.ParsePosition(await sync.GetAsync(syncKey)) is (int syncedSpine, double syncedProgression))
+            (savedSpine, savedProgression) = (syncedSpine, syncedProgression);
+        if (book is null) return;
         Load(Math.Clamp(savedSpine, 0, book.Spine.Count - 1), $"rp={savedProgression.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
     }
 
@@ -246,6 +331,8 @@ public sealed class MainWindow : Window
         if (webReady) web.CoreWebView2.Navigate("about:blank");
         book?.Dispose();
         book = null;
+        syncKey = "";
+        sync.Run();
     }
 
     private async Task EnsureWebAsync()
@@ -314,8 +401,10 @@ public sealed class MainWindow : Window
 
     private void Change(ReadingSettings s)
     {
+        var themeChanged = s.Theme != state.Settings.Theme;
         state.Settings = s;
         state.Save();
+        if (themeChanged) sync.Set(CoreSync.ThemeKey, ThemeName(s.Theme));
         book?.Apply(s);
         ApplyColors();
         _ = web.CoreWebView2?.ExecuteScriptAsync("reader.restyle()");
@@ -384,6 +473,7 @@ public sealed class MainWindow : Window
                 progression = m.progression ?? 0;
                 state.Positions[bookId] = new Position(spine, progression);
                 state.Save();
+                sync.Set(syncKey, CoreSync.PositionValue(spine, progression));
                 (chapterText.Text, statusText.Text) = book.Status(spine, page, pages, progression);
                 if (m.type == "ready" && opened.IsRunning)
                 {
@@ -420,11 +510,13 @@ public sealed record BookFile(string Path, string Title)
 
 public sealed record Position(int Spine, double Progression);
 
-/// <summary>Settings and reading positions, in a small file on this computer only.</summary>
+/// <summary>Settings, reading positions and sync settings, in a small file on this computer.</summary>
 public sealed class State
 {
     public ReadingSettings Settings { get; set; } = new();
     public Dictionary<string, Position> Positions { get; set; } = new();
+    /// <summary>Where sync goes; the WebDAV password is kept in Windows Credential Locker instead.</summary>
+    public SyncSettings Sync { get; set; } = new();
 
     private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UntitledReader", "state.json");
 

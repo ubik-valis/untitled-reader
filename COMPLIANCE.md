@@ -38,3 +38,34 @@ Newest first. Not legal advice.
 | Encryption | WebDAV only over HTTPS, done by the operating system's own TLS; the core has no cryptography. Optional end-to-end encryption comes later. | Export compliance, CLAUDE.md crypto rule | `ITSAppUsesNonExemptEncryption = NO` stays true for now. Revisit when end-to-end encryption ships. |
 | Passwords | WebDAV passwords must be kept in the system keychain, never in the replica file or logs. | Security | To do when the apps are connected. |
 | Test server | CI starts a throw-away Nextcloud container with a random password per run. Nextcloud is only used for testing, not shipped. | Licences (AGPL server, not distributed) | Fine. |
+
+## 2026-12-13: Android app connects sync (WebDAV)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Permission | The Android app now asks for `INTERNET`, used only for WebDAV sync to a server the user enters. Sync is off by default. Book pages still load nothing from the web: the app answers every web view request itself (anything not from the book gets 404), navigation away is blocked, and each chapter keeps its content security policy. Cleartext traffic is off (`usesCleartextTraffic="false"`). | DSGVO, TDDDG § 25, data minimisation | Needed for WebDAV. The Phase 0 note "no internet permission" no longer holds for Android. Privacy policy and the Play data safety form must say what is synced and that it goes only to the user's own server, before release. |
+| Dependency | OkHttp 4.12.0 (Apache-2.0), with Okio (Apache-2.0), for the WebDAV requests: `HttpURLConnection` can't send `PROPFIND` or `MKCOL`. No cookies, no redirects, 30-second timeouts, `User-Agent: UntitledReader/<version>` and nothing personal. TLS is Android's own. | Permissive licences only, CRA (dependency list) | Fine; listed in ASSETS.md. |
+| Password | The WebDAV password is encrypted with an AES-256-GCM key kept in the Android Keystore (alias `sync-password`, never leaves the Keystore); only the ciphertext and IV are stored, in the app's private settings, which are excluded from backup and device transfer. Never logged: logs exist only in debug builds and hold no addresses, user names or passwords. | Security, CLAUDE.md crypto rule (platform crypto only) | Done. Uses only Android's own Keystore and `javax.crypto`; no cryptography of our own, so export compliance is unchanged. If the key is lost, the app asks for the password again. |
+| Device name | A random UUID made once per install and kept in the app's settings; it names this device's folder on the server. Not linked to the person or the hardware. | Data minimisation | Fine. |
+
+## 2026-12-13: Apple apps connect sync (folder or WebDAV)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Data sent | Reading positions (`pos/id:<book identifier>` or `pos/file:<file name>` → chapter and place) and the theme go to a folder the user picks (iCloud Drive or any synced folder) or to the user's own WebDAV server. Sync is off by default. Text size is not synced. | DSGVO, TDDDG § 25, Apple 5.1.1 | Privacy policy must describe this before release. The app's own iCloud container needs a paid team, so the test builds use a user-picked folder instead. |
+| Entitlements (Mac) | `network.client` (WebDAV), `files.user-selected.read-write` and `files.bookmarks.app-scope` (keep access to the chosen sync folder across launches). Replaces `files.user-selected.read-only`. | Apple sandbox, data minimisation | Needed for sync only. |
+| Password | WebDAV password kept in the Keychain only (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synced to iCloud Keychain), never in settings, the sync state file or logs. | Security | Done. |
+| HTTP | URLSession, ephemeral: no cookies, no cache, no redirects, 30-second timeouts, `User-Agent: UntitledReader/<version>`. TLS is the system's own. | CLAUDE.md crypto rule, export compliance | Unchanged: no own cryptography. |
+| Privacy manifest | Added File Timestamp reason `C617.1` (the library reads the dates of book files in the app's own folder to know when a title must be read again; this was already the case before sync). | Apple Required Reason APIs | Done. |
+| Device name | A random UUID per install, in the app's settings. | Data minimisation | Fine. |
+| Test server | `scripts/webdav-test-server.py`, a small local WebDAV server (Python standard library only) for trying sync on one computer. Listens on 127.0.0.1 only; for testing, not shipped. | — | Fine. |
+
+## 2026-12-13: Windows and Linux apps connect sync (folder or WebDAV)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Data sent | As on Apple and Android: positions and the theme go to a folder or WebDAV server the user picks. Off by default. | DSGVO, TDDDG § 25 | Privacy policy before release. The Linux package descriptions no longer say "Everything stays on this computer". |
+| Password (Windows) | Windows Credential Locker (`PasswordVault`) only. Turning sync off removes it. Never logged. | Security | Done. |
+| Password (Linux) | Secret Service via libsecret (crate `libsecret` 0.8, MIT; links the system's LGPL-2.1+ libsecret dynamically, like GTK). Without a Secret Service the password stays in memory until the app closes, and the dialog says so. Turning sync off removes it. | Security, licences | Done; `.deb` depends on `libsecret-1-0`, `.rpm` on `libsecret`. |
+| HTTP | Windows: `HttpClient`, no cookies, no redirects. Linux: libsoup 3 (already part of WebKitGTK), no cookies, no saved sign-ins, redirects only on the same host. TLS is the system's own. 30-second timeouts. | Export compliance | No own cryptography. |
+| Device name | A random UUID per install, in the app's state file. | Data minimisation | Fine. |

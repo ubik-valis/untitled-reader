@@ -13,6 +13,8 @@ reader_core = { path = "../core" }
 # nothing of those libraries is copied or bundled (see COMPLIANCE.md).
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
 webkit = { package = "webkit6", version = "0.5" }
+# libsecret bindings (MIT). They link the system's libsecret (LGPL-2.1+) dynamically, like GTK.
+libsecret = "0.8"
 
 [profile.release]
 lto = "thin"

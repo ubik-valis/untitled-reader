@@ -33,13 +33,14 @@ Version: $pkgver
 Architecture: $debarch
 Maintainer: Untitled Reader contributors <noreply@github.com>
 Installed-Size: $size
-Depends: libc6 (>= $glibc), libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4
+Depends: libc6 (>= $glibc), libgtk-4-1 (>= 4.12), libwebkitgtk-6.0-4, libsecret-1-0
 Section: text
 Priority: optional
 Homepage: https://github.com/ubik-valis/untitled-reader
 Description: EPUB reader (test build)
  Opens EPUB books, turns pages, changes text size and theme, and remembers
- where you were. Everything stays on this computer.
+ where you were. Optional sync of reading positions and theme goes only
+ through a folder or WebDAV server you choose.
 CONTROL
 echo /etc/apparmor.d/untitled-reader > "$deb/DEBIAN/conffiles"
 cat > "$deb/DEBIAN/postinst" <<'SCRIPT'
@@ -75,11 +76,13 @@ License: Apache-2.0
 URL: https://github.com/ubik-valis/untitled-reader
 Requires: gtk4 >= 4.12
 Requires: (webkitgtk6.0 or libwebkitgtk-6_0-4)
+Requires: (libsecret or libsecret-1-0)
 AutoReqProv: no
 
 %description
 Opens EPUB books, turns pages, changes text size and theme, and remembers
-where you were. Everything stays on this computer.
+where you were. Optional sync of reading positions and theme goes only
+through a folder or WebDAV server you choose.
 
 %install
 cp -a $rpmtop/root/. %{buildroot}/

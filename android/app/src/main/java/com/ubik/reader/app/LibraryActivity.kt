@@ -19,10 +19,11 @@ import java.io.File
  * through the system picker, which grants access to that one file; the app asks for no
  * storage permission.
  */
-class LibraryActivity : Activity() {
+class LibraryActivity : Activity(), Sync.Listener {
     private lateinit var list: ListView
     private lateinit var empty: TextView
     private var books: List<File> = emptyList()
+    private var askedLibraryChanged = false
 
     private val folder by lazy { File(filesDir, "Books").apply { mkdirs() } }
 
@@ -48,9 +49,30 @@ class LibraryActivity : Activity() {
         reload()
     }
 
+    override fun onStart() {
+        super.onStart()
+        Sync.addListener(this)
+    }
+
+    override fun onStop() {
+        Sync.removeListener(this)
+        super.onStop()
+    }
+
+    /** A sync in the background found another library on the server: ask once. */
+    override fun statusChanged(status: Sync.Status) {
+        if (!status.libraryChanged) {
+            askedLibraryChanged = false
+        } else if (!status.running && !askedLibraryChanged) {
+            askedLibraryChanged = true
+            SyncSettingsActivity.askLibraryChanged(this)
+        }
+    }
+
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
         menu.add(0, 1, 0, R.string.import_epub).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
         menu.add(0, 2, 1, R.string.add_sample)
+        menu.add(0, 3, 2, R.string.sync)
         return true
     }
 
@@ -64,6 +86,7 @@ class LibraryActivity : Activity() {
                 PICK,
             )
             2 -> addSample()
+            3 -> startActivity(Intent(this, SyncSettingsActivity::class.java))
             else -> return super.onOptionsItemSelected(item)
         }
         return true

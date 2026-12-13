@@ -45,6 +45,8 @@ public sealed class CoreBook : IDisposable
 
     private IntPtr handle;
     public string Title { get; }
+    /// <summary>The book's own identifier (ISBN, UUID, …); empty when it has none. Names its position for sync.</summary>
+    public string Identifier { get; }
     public IReadOnlyList<string> Spine { get; }
     public IReadOnlyList<TocEntry> Toc { get; }
 
@@ -57,6 +59,7 @@ public sealed class CoreBook : IDisposable
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
         Title = root.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "";
+        Identifier = root.TryGetProperty("identifier", out var id) ? id.GetString() ?? "" : "";
         Spine = root.GetProperty("spine").EnumerateArray().Select(s => s.GetProperty("href").GetString() ?? "").ToList();
         var toc = new List<TocEntry>();
         void Walk(JsonElement list, int depth)

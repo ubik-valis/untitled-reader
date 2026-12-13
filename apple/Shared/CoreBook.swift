@@ -17,6 +17,8 @@ struct BookInfo: Decodable, Sendable {
     let title: String
     let authors: [String]
     let language: String
+    /// The book's own identifier, to recognise it on other devices (may be empty).
+    let identifier: String
     let rtl: Bool
     let fixedLayout: Bool
     let spine: [SpineItem]

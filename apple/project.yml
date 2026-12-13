@@ -62,7 +62,11 @@ targets:
       path: Mac.entitlements
       properties:
         com.apple.security.app-sandbox: true
-        com.apple.security.files.user-selected.read-only: true
+        # Read and write the sync folder the user picks, and keep access to it across launches.
+        com.apple.security.files.user-selected.read-write: true
+        com.apple.security.files.bookmarks.app-scope: true
+        # WebDAV sync to the user's own server.
+        com.apple.security.network.client: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ubik.untitledreader.mac

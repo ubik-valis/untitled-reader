@@ -29,6 +29,9 @@ struct ReaderView: View {
                 Text(model.externalLink?.absoluteString ?? "")
             }
             .onAppear { model.start() }
+            .onChange(of: SyncManager.shared.syncedTheme) { _, theme in
+                if let theme, theme != model.settings.theme { model.settings.theme = theme }
+            }
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             .statusBarHidden(!model.showsControls)

@@ -1,21 +1,26 @@
 //! The Linux app: a GTK 4 window with the library and the reading view. WebKitGTK shows one
 //! chapter at a time; every readerbook:// request is answered by the core from inside the book,
-//! and nothing else loads. The shared page script turns pages and reports back.
+//! and nothing else loads. The shared page script turns pages and reports back. Sync
+//! (docs/SYNC.md) runs on a worker thread; see sync.rs.
 
 mod message;
 mod state;
+mod sync;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
+use reader_core::sync::session::{Outcome, Session, THEME_KEY, book_key, parse_position, position_value};
 use reader_core::{Book, Settings};
 use webkit::prelude::*;
 
 use message::Message;
-use state::State;
+use state::{State, SyncMode};
 
 const APP_ID: &str = "com.ubik.untitledreader";
 const SCHEME: &str = "readerbook";
@@ -29,7 +34,50 @@ struct Reader {
     pages: i64,
     progression: f64,
     state: State,
+    /// The open book's sync key ([`book_key`]).
+    sync_key: String,
+    sync: SyncRun,
 }
+
+/// Sync as it runs in this window.
+#[derive(Default)]
+struct SyncRun {
+    /// Open while sync is on.
+    session: Option<Arc<Session>>,
+    /// The synced values as of the last sync, plus this computer's edits since. While a sync
+    /// runs it holds the session's lock, and reading from it would block the window.
+    values: std::collections::BTreeMap<String, String>,
+    running: bool,
+    /// Asked for while a sync was running: sync again when it's done.
+    again: bool,
+    join_library: bool,
+    /// From **Connect**, for the next sync to store in the Secret Service.
+    new_password: Option<(u64, String)>,
+    /// Kept only in memory, for this run, when there is no Secret Service.
+    memory_password: Option<String>,
+    last_auto: Option<Instant>,
+    /// The library-changed question was shown since the user last asked to sync.
+    asked_library: bool,
+    status: String,
+    dialog: Option<glib::WeakRef<gtk::Window>>,
+    status_label: Option<glib::WeakRef<gtk::Label>>,
+    keyring_label: Option<glib::WeakRef<gtk::Label>>,
+    sync_now: Option<glib::WeakRef<gtk::Button>>,
+}
+
+/// What asked for a sync.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Why {
+    /// Start, closing a book, the timer.
+    Auto,
+    /// The window came to the front.
+    Focus,
+    /// **Connect**, **Sync now**, or the answer to the library question.
+    User,
+}
+
+const NEWER_APP: &str = "Another device uses a newer version of the app; update to sync everything";
+const LIBRARY_QUESTION: &str = "This folder holds a different library. Sync with it?";
 
 struct Ui {
     window: gtk::ApplicationWindow,
@@ -43,6 +91,7 @@ struct Ui {
     bottom_bar: gtk::Box,
     theme_buttons: Vec<(state::Theme, gtk::ToggleButton)>,
     library_bar: gtk::Box,
+    sync_button: gtk::Button,
     css: gtk::CssProvider,
 }
 
@@ -70,6 +119,8 @@ fn build(app: &gtk::Application) {
     let sample = gtk::Button::with_label("Add Sample Book");
     library_bar.append(&import);
     library_bar.append(&sample);
+    let sync_button = text_button("Sync", "Sync");
+    header.pack_end(&sync_button);
     header.pack_start(&library_bar);
 
     // Top bar (in the window's title bar on desktop): Library, the title, Contents.
@@ -147,8 +198,18 @@ fn build(app: &gtk::Application) {
     gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     let shared: Shared = Rc::new((
-        Ui { window: window.clone(), stack, list, web: web.clone(), chapter, status, reader_bar, contents: contents.clone(), bottom_bar, theme_buttons, library_bar, css },
-        RefCell::new(Reader { book: None, book_id: String::new(), spine: 0, page: 0, pages: 1, progression: 0.0, state: State::load() }),
+        Ui { window: window.clone(), stack, list, web: web.clone(), chapter, status, reader_bar, contents: contents.clone(), bottom_bar, theme_buttons, library_bar, sync_button: sync_button.clone(), css },
+        RefCell::new(Reader {
+            book: None,
+            book_id: String::new(),
+            spine: 0,
+            page: 0,
+            pages: 1,
+            progression: 0.0,
+            state: State::load(),
+            sync_key: String::new(),
+            sync: SyncRun::default(),
+        }),
     ));
 
     install_scheme(&web, &shared);
@@ -173,6 +234,8 @@ fn build(app: &gtk::Application) {
     let s = shared.clone();
     contents.connect_clicked(move |_| show_contents(&s));
     let s = shared.clone();
+    sync_button.connect_clicked(move |_| show_sync(&s));
+    let s = shared.clone();
     smaller.connect_clicked(move |_| change(&s, |st| st.font_size = st.font_size.saturating_sub(1).max(12)));
     let s = shared.clone();
     larger.connect_clicked(move |_| change(&s, |st| st.font_size = (st.font_size + 1).min(40)));
@@ -185,6 +248,7 @@ fn build(app: &gtk::Application) {
         b.connect_toggled(move |b| {
             if b.is_active() && s.1.borrow().state.theme != t {
                 change(&s, |st| st.theme = t);
+                record(&s, THEME_KEY, t.key());
             }
         });
     }
@@ -195,9 +259,23 @@ fn build(app: &gtk::Application) {
         glib::Propagation::Proceed
     });
 
+    let s = shared.clone();
+    window.connect_is_active_notify(move |w| {
+        if w.is_active() {
+            start_sync(&s, Why::Focus);
+        }
+    });
+    let s = shared.clone();
+    glib::timeout_add_seconds_local(5 * 60, move || {
+        start_sync(&s, Why::Auto);
+        glib::ControlFlow::Continue
+    });
+
     apply_colors(&shared);
     reload(&shared);
     window.present();
+    open_session(&shared);
+    start_sync(&shared, Why::Auto);
 }
 
 fn text_button(text: &str, label: &str) -> gtk::Button {
@@ -353,22 +431,30 @@ fn reload(shared: &Shared) {
     }
 }
 
-/// The book's own title, or its file name when it has none. Titles already read are kept, by
-/// file name, size and date, so each book is opened only once.
+/// The book's own title, or its file name when it has none.
 fn title_of(path: &Path) -> String {
+    book_info(path).0
+}
+
+/// The book's title (as [`title_of`]) and its identifier (empty when it has none). They are
+/// kept by file name, size and date, so each book is opened only once.
+fn book_info(path: &Path) -> (String, String) {
     thread_local! {
-        static TITLES: RefCell<std::collections::HashMap<String, String>> = RefCell::default();
+        static INFO: RefCell<std::collections::HashMap<String, (String, String)>> = RefCell::default();
     }
     let meta = std::fs::metadata(path).ok();
     let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
     let key = format!("{}|{}|{}", path.display(), meta.map_or(0, |m| m.len()), modified);
-    if let Some(known) = TITLES.with(|t| t.borrow().get(&key).cloned()) {
+    if let Some(known) = INFO.with(|t| t.borrow().get(&key).cloned()) {
         return known;
     }
-    let own = path.to_str().and_then(|p| Book::open_path(p, ORIGIN).ok()).map(|b| b.meta.title.trim().to_string()).unwrap_or_default();
+    let book = path.to_str().and_then(|p| Book::open_path(p, ORIGIN).ok());
+    let own = book.as_ref().map(|b| b.meta.title.trim().to_string()).unwrap_or_default();
+    let identifier = book.map(|b| b.meta.identifier.clone()).unwrap_or_default();
     let title = if own.is_empty() { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { own };
-    TITLES.with(|t| t.borrow_mut().insert(key, title.clone()));
-    title
+    let info = (title, identifier);
+    INFO.with(|t| t.borrow_mut().insert(key, info.clone()));
+    info
 }
 
 fn alert(shared: &Shared, title: &str, detail: &str) {
@@ -388,11 +474,17 @@ fn open_book(shared: &Shared, path: &Path) {
         book.set_settings(Settings::parse(&r.state.core_settings()));
         r.book = Some(book.clone());
         r.book_id = id.clone();
-        r.state.positions.get(&id).copied().unwrap_or((0, 0.0))
+        // The synced position is the newest from any device; otherwise this computer's own.
+        let key = book_key(&book.meta.identifier, &id);
+        let synced = if r.sync.running { r.sync.values.get(&key).cloned() } else { r.sync.session.as_ref().and_then(|s| s.get(&key)) };
+        let synced = synced.and_then(|v| parse_position(&v)).map(|(s, p)| (s as usize, p));
+        r.sync_key = key;
+        synced.or_else(|| r.state.positions.get(&id).copied()).unwrap_or((0, 0.0))
     };
     shared.0.window.set_title(Some(&book.meta.title));
     shared.0.stack.set_visible_child_name("reader");
     shared.0.library_bar.set_visible(false);
+    shared.0.sync_button.set_visible(false);
     shared.0.reader_bar.set_visible(true);
     shared.0.contents.set_visible(true);
     load(shared, spine.min(book.meta.spine.len().saturating_sub(1)), &format!("rp={progression}"));
@@ -412,6 +504,8 @@ fn close_book(shared: &Shared) {
     shared.0.contents.set_visible(false);
     shared.0.bottom_bar.set_visible(false);
     shared.0.library_bar.set_visible(true);
+    shared.0.sync_button.set_visible(true);
+    start_sync(shared, Why::Auto);
 }
 
 fn load(shared: &Shared, index: usize, fragment: &str) {
@@ -516,6 +610,10 @@ fn handle(shared: &Shared, m: Message) {
                 r.progression = m.progression.unwrap_or(0.0);
                 let (id, spine, p) = (r.book_id.clone(), r.spine, r.progression);
                 r.state.positions.insert(id, (spine, p));
+                if r.sync.session.is_some() && !r.sync_key.is_empty() {
+                    let key = r.sync_key.clone();
+                    record_in(&mut r.sync, &key, &position_value(spine as u32, p));
+                }
                 let total = r.book.as_ref().map(|b| b.total_progression(spine, p)).unwrap_or(0.0);
                 let chapter = r.book.as_ref().map(|b| b.chapter_title(spine)).unwrap_or_default();
                 (chapter, reader_core::style::status_line(r.page, r.pages, total))
@@ -560,4 +658,459 @@ fn handle(shared: &Shared, m: Message) {
         }
         _ => {}
     }
+}
+
+// --- Sync (docs/SYNC.md, "Connecting an app") ---
+
+fn sync_state_path() -> PathBuf {
+    State::folder().join("sync-state.txt")
+}
+
+/// Opens the sync state when sync is on and isn't open yet.
+fn open_session(shared: &Shared) {
+    let mut r = shared.1.borrow_mut();
+    if r.state.sync.mode == SyncMode::Off || r.sync.session.is_some() {
+        return;
+    }
+    if !state::valid_device(&r.state.sync.device) {
+        r.sync.status = "This computer's sync name is missing. Open Sync and connect again.".into();
+        return;
+    }
+    match Session::open(sync_state_path(), &r.state.sync.device) {
+        Ok(s) => {
+            r.sync.values = s.values();
+            r.sync.session = Some(Arc::new(s));
+        }
+        Err(e) => r.sync.status = e,
+    }
+}
+
+/// Records a change for the next sync, when sync is on.
+fn record(shared: &Shared, key: &str, value: &str) {
+    record_in(&mut shared.1.borrow_mut().sync, key, value);
+}
+
+fn record_in(sync: &mut SyncRun, key: &str, value: &str) {
+    if let Some(session) = &sync.session {
+        session.set(key, Some(value), sync::now());
+        sync.values.insert(key.to_string(), value.to_string());
+    }
+}
+
+fn sync_target(s: &state::SyncSettings) -> Option<sync::Target> {
+    match s.mode {
+        SyncMode::Off => None,
+        SyncMode::Folder => (!s.folder.is_empty()).then(|| sync::Target::Folder(PathBuf::from(&s.folder))),
+        SyncMode::WebDav => Some(sync::Target::WebDav { url: s.url.clone(), user: s.user.clone() }),
+    }
+}
+
+/// Starts a sync on a worker thread, one at a time.
+fn start_sync(shared: &Shared, why: Why) {
+    let job = {
+        let mut r = shared.1.borrow_mut();
+        let (Some(session), Some(target)) = (r.sync.session.clone(), sync_target(&r.state.sync)) else { return };
+        if why == Why::User {
+            r.sync.asked_library = false;
+        }
+        // Focus comes and goes with every dialog; once a minute is enough for that.
+        if why == Why::Focus && r.sync.last_auto.is_some_and(|t| t.elapsed() < Duration::from_secs(60)) {
+            return;
+        }
+        if r.sync.running {
+            r.sync.again = true;
+            return;
+        }
+        r.sync.running = true;
+        r.sync.last_auto = Some(Instant::now());
+        sync::Job {
+            session,
+            target,
+            new_password: r.sync.new_password.take(),
+            memory_password: r.sync.memory_password.clone(),
+            join_library: std::mem::take(&mut r.sync.join_library),
+        }
+    };
+    if why == Why::User {
+        set_sync_status(shared, "Syncing…");
+    }
+    let s = shared.clone();
+    glib::spawn_future_local(async move {
+        let done = gio::spawn_blocking(move || sync::run(job)).await;
+        finish_sync(&s, done.unwrap_or_else(|_| sync::Done { outcome: Outcome::Failed("Sync stopped unexpectedly".into()), unstored_password: None }));
+    });
+}
+
+fn finish_sync(shared: &Shared, done: sync::Done) {
+    let (again, ask, success) = {
+        let mut r = shared.1.borrow_mut();
+        r.sync.running = false;
+        let again = std::mem::take(&mut r.sync.again);
+        if r.sync.session.is_none() {
+            // Turned off meanwhile.
+            return;
+        }
+        if let Some(p) = done.unstored_password {
+            r.sync.memory_password = Some(p);
+        }
+        let mut ask = false;
+        r.sync.status = match &done.outcome {
+            Outcome::Done(report) if report.newer_app => NEWER_APP.to_string(),
+            Outcome::Done(report) => {
+                let time = glib::DateTime::now_local().and_then(|d| d.format("%H:%M")).map(|t| t.to_string()).unwrap_or_default();
+                let devices = if report.devices == 1 { "1 device".to_string() } else { format!("{} devices", report.devices) };
+                format!("Last synced {time} · {devices}")
+            }
+            Outcome::LibraryChanged => {
+                ask = !std::mem::replace(&mut r.sync.asked_library, true);
+                "This folder holds a different library.".to_string()
+            }
+            Outcome::Failed(message) => message.clone(),
+        };
+        (again, ask, matches!(done.outcome, Outcome::Done(_)))
+    };
+    if success {
+        after_sync(shared);
+    }
+    update_sync_dialog(shared);
+    if ask {
+        ask_library(shared);
+    }
+    if again {
+        start_sync(shared, Why::Auto);
+    }
+}
+
+/// Brings in the positions this computer already knew (they never replace a newer one from
+/// another device), then takes the synced theme.
+fn after_sync(shared: &Shared) {
+    let theme = {
+        let r = shared.1.borrow();
+        let Some(session) = r.sync.session.clone() else { return };
+        for (file, &(spine, progression)) in &r.state.positions {
+            let path = books_folder().join(file);
+            if path.exists() {
+                let identifier = book_info(&path).1;
+                session.set_if_absent(&book_key(&identifier, file), &position_value(spine as u32, progression), 0);
+            }
+        }
+        session.get(THEME_KEY)
+    };
+    // No sync runs now, so this doesn't wait.
+    let values = shared.1.borrow().sync.session.as_ref().map(|s| s.values()).unwrap_or_default();
+    shared.1.borrow_mut().sync.values = values;
+    let current = shared.1.borrow().state.theme;
+    if let Some(theme) = theme.as_deref().and_then(|v| state::Theme::ALL.into_iter().find(|t| t.key() == v))
+        && theme != current
+    {
+        change(shared, |st| st.theme = theme);
+    }
+}
+
+fn set_sync_status(shared: &Shared, text: &str) {
+    shared.1.borrow_mut().sync.status = text.to_string();
+    update_sync_dialog(shared);
+}
+
+fn update_sync_dialog(shared: &Shared) {
+    let r = shared.1.borrow();
+    let status = if r.state.sync.mode == SyncMode::Off {
+        "Sync is off."
+    } else if r.sync.status.is_empty() {
+        "Not synced yet."
+    } else {
+        r.sync.status.as_str()
+    };
+    if let Some(label) = r.sync.status_label.as_ref().and_then(|w| w.upgrade()) {
+        label.set_text(status);
+    }
+    if let Some(label) = r.sync.keyring_label.as_ref().and_then(|w| w.upgrade()) {
+        label.set_visible(r.state.sync.mode == SyncMode::WebDav && r.sync.memory_password.is_some());
+    }
+    if let Some(button) = r.sync.sync_now.as_ref().and_then(|w| w.upgrade()) {
+        button.set_sensitive(r.sync.session.is_some());
+    }
+}
+
+/// "This folder holds a different library. Sync with it?"
+fn ask_library(shared: &Shared) {
+    let parent = shared.1.borrow().sync.dialog.as_ref().and_then(|w| w.upgrade()).unwrap_or_else(|| shared.0.window.clone().upcast());
+    let dialog = gtk::AlertDialog::builder().message(LIBRARY_QUESTION).buttons(["Turn off sync", "Sync with this folder"]).default_button(1).build();
+    let s = shared.clone();
+    dialog.choose(Some(&parent), gio::Cancellable::NONE, move |answer| match answer {
+        Ok(0) => turn_off(&s),
+        Ok(1) => {
+            s.1.borrow_mut().sync.join_library = true;
+            start_sync(&s, Why::User);
+        }
+        _ => {}
+    });
+}
+
+fn turn_off(shared: &Shared) {
+    {
+        let mut r = shared.1.borrow_mut();
+        let was_webdav = r.state.sync.mode == SyncMode::WebDav;
+        r.state.sync.mode = SyncMode::Off;
+        r.state.save();
+        r.sync.session = None;
+        r.sync.new_password = None;
+        r.sync.memory_password = None;
+        r.sync.join_library = false;
+        r.sync.status.clear();
+        if was_webdav {
+            let ticket = sync::keyring::ticket();
+            drop(gio::spawn_blocking(move || sync::keyring::clear(ticket)));
+        }
+    }
+    update_sync_dialog(shared);
+}
+
+/// What the dialog asks to connect to.
+enum Choice {
+    Folder(Option<PathBuf>),
+    WebDav { url: String, user: String, password: String },
+}
+
+/// **Connect**: checks and saves the settings, then syncs at once.
+fn connect(shared: &Shared, choice: Choice) -> Result<(), String> {
+    {
+        let mut r = shared.1.borrow_mut();
+        let old = r.state.sync.clone();
+        let mut new = old.clone();
+        let mut new_password = None;
+        match choice {
+            Choice::Folder(folder) => {
+                let folder = folder.ok_or("Choose a folder first.")?;
+                let folder = folder.to_str().filter(|f| state::one_line(f)).ok_or("This folder's name can't be used. Choose another folder.")?.to_string();
+                new.mode = SyncMode::Folder;
+                new.folder = folder;
+            }
+            Choice::WebDav { url, user, password } => {
+                let url = url.trim().to_string();
+                let user = user.trim().to_string();
+                sync::check_address(&url)?;
+                if !state::one_line(&user) {
+                    return Err("The user name can't be used.".into());
+                }
+                let same_account = old.mode == SyncMode::WebDav && old.url == url && old.user == user;
+                if !password.is_empty() {
+                    new_password = Some(password);
+                } else if !user.is_empty() && !same_account {
+                    return Err("Enter the password.".into());
+                }
+                new.mode = SyncMode::WebDav;
+                new.url = url;
+                new.user = user;
+            }
+        }
+        if !state::valid_device(&new.device) {
+            new.device = state::new_device().ok_or("This computer can't make a name for sync.")?;
+        }
+        let session = match &r.sync.session {
+            Some(s) => s.clone(),
+            None => {
+                let s = Session::open(sync_state_path(), &new.device)?;
+                r.sync.values = s.values();
+                Arc::new(s)
+            }
+        };
+        if new_password.is_some() || new.mode != SyncMode::WebDav || new.url != old.url || new.user != old.user {
+            r.sync.memory_password = None;
+        }
+        if let Some(p) = new_password {
+            r.sync.new_password = Some((sync::keyring::ticket(), p));
+        } else if old.mode == SyncMode::WebDav && (new.mode != SyncMode::WebDav || new.user.is_empty()) {
+            // No password is needed any more: remove the saved one.
+            r.sync.new_password = None;
+            let ticket = sync::keyring::ticket();
+            drop(gio::spawn_blocking(move || sync::keyring::clear(ticket)));
+        }
+        r.state.sync = new;
+        r.state.save();
+        r.sync.session = Some(session);
+        r.sync.status.clear();
+    }
+    start_sync(shared, Why::User);
+    Ok(())
+}
+
+/// The Sync dialog, opened from the library.
+fn show_sync(shared: &Shared) {
+    let settings = shared.1.borrow().state.sync.clone();
+    let dialog = gtk::Window::builder().title("Sync").transient_for(&shared.0.window).modal(true).default_width(480).resizable(false).build();
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.set_margin_top(18);
+    body.set_margin_bottom(18);
+    body.set_margin_start(18);
+    body.set_margin_end(18);
+    let wrapped = |text: &str| {
+        let l = gtk::Label::new(Some(text));
+        l.set_wrap(true);
+        l.set_xalign(0.0);
+        l.set_max_width_chars(52);
+        l
+    };
+    body.append(&wrapped("Syncs your reading positions and theme between your devices through storage you choose. Books are not copied."));
+
+    // Off, Folder or WebDAV.
+    let choices = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    choices.update_property(&[gtk::accessible::Property::Label("Sync with")]);
+    let off = gtk::CheckButton::with_label("Off");
+    let folder = gtk::CheckButton::with_label("Folder");
+    let webdav = gtk::CheckButton::with_label("WebDAV");
+    folder.set_group(Some(&off));
+    webdav.set_group(Some(&off));
+    for c in [&off, &folder, &webdav] {
+        choices.append(c);
+    }
+    body.append(&choices);
+
+    // Folder: one a cloud app keeps in sync.
+    let chosen: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new((!settings.folder.is_empty()).then(|| PathBuf::from(&settings.folder))));
+    let folder_box = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let folder_label = gtk::Label::new(Some(&chosen.borrow().as_ref().map_or("No folder chosen".to_string(), |p| p.display().to_string())));
+    folder_label.set_xalign(0.0);
+    folder_label.set_hexpand(true);
+    folder_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    let choose = gtk::Button::with_label("Choose Folder…");
+    folder_box.append(&folder_label);
+    folder_box.append(&choose);
+    body.append(&folder_box);
+
+    // WebDAV: address, user name and password.
+    let grid = gtk::Grid::builder().row_spacing(8).column_spacing(12).build();
+    let field = |row: i32, title: &str, entry: &gtk::Widget| {
+        let l = gtk::Label::new(Some(title));
+        l.set_xalign(1.0);
+        entry.set_hexpand(true);
+        entry.update_property(&[gtk::accessible::Property::Label(title)]);
+        grid.attach(&l, 0, row, 1, 1);
+        grid.attach(entry, 1, row, 1, 1);
+    };
+    let address = gtk::Entry::builder().text(settings.url.as_str()).placeholder_text("https://cloud.example.org/remote.php/dav/files/NAME/Reader/").input_purpose(gtk::InputPurpose::Url).build();
+    let user = gtk::Entry::builder().text(settings.user.as_str()).build();
+    let password = gtk::PasswordEntry::builder().show_peek_icon(true).build();
+    if settings.mode == SyncMode::WebDav && !settings.user.is_empty() {
+        password.set_placeholder_text(Some("Saved"));
+    }
+    field(0, "Address", address.upcast_ref());
+    field(1, "User name", user.upcast_ref());
+    field(2, "Password", password.upcast_ref());
+    let note = wrapped("For Nextcloud, create an app password under Settings → Security.");
+    note.add_css_class("dim-label");
+    let keyring_note = wrapped(&format!("{}. The password is kept until the app closes.", sync::NO_KEYRING));
+    let webdav_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    webdav_box.append(&grid);
+    webdav_box.append(&note);
+    webdav_box.append(&keyring_note);
+    body.append(&webdav_box);
+
+    // Connect, Sync now, and the status line.
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let connect_button = gtk::Button::with_label("Connect");
+    connect_button.add_css_class("suggested-action");
+    let sync_now = gtk::Button::with_label("Sync now");
+    buttons.append(&connect_button);
+    buttons.append(&sync_now);
+    body.append(&buttons);
+    let status = wrapped("");
+    body.append(&status);
+    dialog.set_child(Some(&body));
+
+    match settings.mode {
+        SyncMode::Off => off.set_active(true),
+        SyncMode::Folder => folder.set_active(true),
+        SyncMode::WebDav => webdav.set_active(true),
+    }
+    let show_parts = {
+        let (folder, webdav, folder_box, webdav_box, connect_button) = (folder.clone(), webdav.clone(), folder_box.clone(), webdav_box.clone(), connect_button.clone());
+        move || {
+            folder_box.set_visible(folder.is_active());
+            webdav_box.set_visible(webdav.is_active());
+            connect_button.set_sensitive(folder.is_active() || webdav.is_active());
+        }
+    };
+    show_parts();
+    for c in [&off, &folder, &webdav] {
+        let show_parts = show_parts.clone();
+        c.connect_toggled(move |_| show_parts());
+    }
+    let s = shared.clone();
+    off.connect_toggled(move |b| {
+        if b.is_active() && s.1.borrow().state.sync.mode != SyncMode::Off {
+            turn_off(&s);
+        }
+    });
+
+    let (s, d, label, chosen_) = (shared.clone(), dialog.clone(), folder_label.clone(), chosen.clone());
+    choose.connect_clicked(move |_| {
+        let picker = gtk::FileDialog::builder().title("Choose a Sync Folder").modal(true).build();
+        if let Some(p) = chosen_.borrow().as_ref() {
+            picker.set_initial_folder(Some(&gio::File::for_path(p)));
+        }
+        let (s, label, chosen) = (s.clone(), label.clone(), chosen_.clone());
+        picker.select_folder(Some(&d), gio::Cancellable::NONE, move |result| {
+            let Ok(file) = result else { return };
+            match file.path() {
+                Some(p) => {
+                    label.set_text(&p.display().to_string());
+                    *chosen.borrow_mut() = Some(p);
+                }
+                None => set_sync_status(&s, "Choose a folder on this computer."),
+            }
+        });
+    });
+
+    let s = shared.clone();
+    let (folder_, address_, user_, password_) = (folder.clone(), address.clone(), user.clone(), password.clone());
+    connect_button.connect_clicked(move |_| {
+        let choice = if folder_.is_active() {
+            Choice::Folder(chosen.borrow().clone())
+        } else {
+            Choice::WebDav { url: address_.text().to_string(), user: user_.text().to_string(), password: password_.text().to_string() }
+        };
+        password_.set_text("");
+        match connect(&s, choice) {
+            Ok(()) => {
+                if folder_.is_active() {
+                    password_.set_placeholder_text(None);
+                } else if !user_.text().trim().is_empty() {
+                    password_.set_placeholder_text(Some("Saved"));
+                }
+            }
+            Err(e) => set_sync_status(&s, &e),
+        }
+    });
+    let s = shared.clone();
+    sync_now.connect_clicked(move |_| start_sync(&s, Why::User));
+
+    {
+        let mut r = shared.1.borrow_mut();
+        r.sync.dialog = Some(dialog.downgrade());
+        r.sync.status_label = Some(status.downgrade());
+        r.sync.keyring_label = Some(keyring_note.downgrade());
+        r.sync.sync_now = Some(sync_now.downgrade());
+    }
+    update_sync_dialog(shared);
+    let s = shared.clone();
+    let escape = gtk::EventControllerKey::new();
+    let d = dialog.clone();
+    escape.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Escape {
+            d.close();
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    dialog.add_controller(escape);
+    dialog.connect_close_request(move |_| {
+        let mut r = s.1.borrow_mut();
+        r.sync.dialog = None;
+        r.sync.status_label = None;
+        r.sync.keyring_label = None;
+        r.sync.sync_now = None;
+        glib::Propagation::Proceed
+    });
+    dialog.present();
 }

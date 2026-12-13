@@ -1,14 +1,20 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- No permissions: books come in through the system file picker, which grants access to the
-     picked file only. No internet permission, so the app cannot send anything anywhere. -->
+<!-- Books come in through the system file picker, which grants access to the picked file only.
+     The one permission, INTERNET, is for WebDAV sync to the reader's own server (off by default,
+     docs/SYNC.md). Book pages still can't load anything from the web: the reader answers every
+     request itself and each chapter has a content security policy. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+
     <application
+        android:name=".ReaderApp"
         android:allowBackup="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:supportsRtl="true"
-        android:theme="@style/Library">
+        android:theme="@style/Library"
+        android:usesCleartextTraffic="false">
         <activity
             android:name=".LibraryActivity"
             android:exported="true">
@@ -22,5 +28,8 @@
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden"
             android:exported="false"
             android:theme="@style/Reader" />
+        <activity
+            android:name=".SyncSettingsActivity"
+            android:exported="false" />
     </application>
 </manifest>

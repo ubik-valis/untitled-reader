@@ -10,12 +10,16 @@ class Book private constructor(private var handle: Long) : Closeable {
     data class TocEntry(val title: String, val href: String, val depth: Int)
 
     val title: String
+
+    /** The book's own identifier (ISBN, UUID, …), empty when it has none; names its synced position. */
+    val identifier: String
     val spine: List<String>
     val toc: List<TocEntry>
 
     init {
         val json = JSONObject(Core.metadataJson(handle) ?: "{}")
         title = json.optString("title")
+        identifier = json.optString("identifier")
         val s = json.optJSONArray("spine") ?: JSONArray()
         spine = (0 until s.length()).map { s.getJSONObject(it).getString("href") }
         val flat = mutableListOf<TocEntry>()

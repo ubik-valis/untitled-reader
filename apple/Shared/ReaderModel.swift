@@ -25,16 +25,20 @@ final class ReaderModel {
         didSet {
             guard settings != oldValue else { return }
             Positions.saveSettings(settings)
+            if settings.theme != oldValue.theme { SyncManager.shared.themeChanged(settings.theme) }
             book.apply(settings)
             webView.evaluateJavaScript("reader.restyle()")
         }
     }
 
     @ObservationIgnored private let openedAt = ContinuousClock.now
+    /// This book's key for sync.
+    @ObservationIgnored let syncKey: String
 
     init(book: CoreBook, bookID: String) {
         self.book = book
         self.bookID = bookID
+        syncKey = SyncManager.shared.positionKey(for: book, fileName: bookID)
         settings = Positions.settings()
         book.apply(settings)
     }
@@ -45,7 +49,9 @@ final class ReaderModel {
     var status: BookStatus { book.status(spine: spine, page: page, pages: pages, progression: progression) }
 
     func start() {
-        let saved = Positions.position(for: bookID)
+        // The synced position is the newest from any device, this one included.
+        let synced = SyncManager.shared.syncedPosition(key: syncKey)
+        let saved = synced.map { Positions.Saved(spine: $0.spine, progression: $0.progression) } ?? Positions.position(for: bookID)
         let index = min(max(0, saved?.spine ?? 0), book.info.spine.count - 1)
         load(spine: index, fragment: "rp=\(saved?.progression ?? 0)")
     }
@@ -78,6 +84,11 @@ final class ReaderModel {
             pages = max(1, m.pages ?? 1)
             progression = m.progression ?? 0
             Positions.save(spine: spine, progression: progression, for: bookID)
+            // Only turning pages counts as reading: "ready" repeats where the book opened, and
+            // stamping that as new could override a newer position from another device.
+            if m.type == "page" {
+                SyncManager.shared.positionChanged(key: syncKey, spine: spine, progression: progression)
+            }
             if m.type == "ready", firstPageMs == nil {
                 let d = ContinuousClock.now - openedAt
                 let ms = Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
@@ -104,8 +115,8 @@ final class ReaderModel {
     }
 }
 
-/// Reading positions and settings, on this device only (UserDefaults, Required Reason CA92.1).
-/// Sync comes in a later phase.
+/// Reading positions and settings on this device (UserDefaults, Required Reason CA92.1). With
+/// sync on, positions also go to the core's sync state (`SyncManager`).
 enum Positions {
     struct Saved { let spine: Int; let progression: Double }
 

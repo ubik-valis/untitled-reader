@@ -1,5 +1,6 @@
-// The Android app: plain Android views and the system WebView, no extra libraries, so the
-// app stays small and light. The Rust core comes in as libreader_core.so (scripts/build-android-core.sh).
+// The Android app: plain Android views and the system WebView, so the app stays small and
+// light. One library: OkHttp (Apache-2.0) for WebDAV sync, because HttpURLConnection can't send
+// PROPFIND or MKCOL. The Rust core comes in as libreader_core.so (scripts/build-android-core.sh).
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -43,4 +44,8 @@ android {
 
 kotlin {
     jvmToolchain(17)
+}
+
+dependencies {
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

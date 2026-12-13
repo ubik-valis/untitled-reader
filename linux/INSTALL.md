@@ -1,10 +1,10 @@
 # Untitled Reader for Linux (test build)
 
-Needs GTK 4 and WebKitGTK 6.0 from your distribution:
+Needs GTK 4, WebKitGTK 6.0 and libsecret (for the sync password) from your distribution:
 
-- Debian 13, Ubuntu 24.04 or later: `sudo apt install libgtk-4-1 libwebkitgtk-6.0-4`
-- Fedora 40 or later: `sudo dnf install gtk4 webkitgtk6.0`
-- Arch Linux: `sudo pacman -S gtk4 webkitgtk-6.0`
+- Debian 13, Ubuntu 24.04 or later: `sudo apt install libgtk-4-1 libwebkitgtk-6.0-4 libsecret-1-0`
+- Fedora 40 or later: `sudo dnf install gtk4 webkitgtk6.0 libsecret`
+- Arch Linux: `sudo pacman -S gtk4 webkitgtk-6.0 libsecret`
 
 Run it from this folder:
 
@@ -24,3 +24,6 @@ To add it to your app menu, copy the folders into `~/.local`:
     cp -r bin share ~/.local/
 
 The app keeps its books and settings in `~/.local/share/untitled-reader`.
+**Sync** (in the library's header bar) is off until you turn it on. It syncs reading positions
+and the theme through a folder or a WebDAV server you choose; the WebDAV password is kept by
+your desktop's keyring (Secret Service), never in a file.

@@ -16,4 +16,31 @@
     <string name="larger">Larger text</string>
     <string name="previous_page">Previous page</string>
     <string name="next_page">Next page</string>
+    <!-- Sync (docs/SYNC.md, "Connecting an app") -->
+    <string name="sync">Sync</string>
+    <string name="sync_explain">Syncs your reading positions and theme between your devices through storage you choose. Books are not copied.</string>
+    <string name="sync_off">Off</string>
+    <string name="sync_webdav">WebDAV</string>
+    <string name="sync_address">Server address</string>
+    <string name="sync_address_hint">https://cloud.example.org/remote.php/dav/files/NAME/Reader/</string>
+    <string name="sync_nextcloud_note">For Nextcloud, create an app password under Settings → Security.</string>
+    <string name="sync_user">User name</string>
+    <string name="sync_password">Password</string>
+    <string name="sync_password_saved">Saved. Enter a new one to change it.</string>
+    <string name="sync_connect">Connect</string>
+    <string name="sync_now">Sync now</string>
+    <string name="sync_need_address">Enter the server address.</string>
+    <string name="sync_status_off">Sync is off.</string>
+    <string name="sync_status_never">Not synced yet.</string>
+    <string name="sync_status_running">Syncing…</string>
+    <string name="sync_last">Last synced %1$s · %2$s</string>
+    <plurals name="sync_devices">
+        <item quantity="one">%d device</item>
+        <item quantity="other">%d devices</item>
+    </plurals>
+    <string name="sync_newer_app">Another device uses a newer version of the app; update to sync everything</string>
+    <string name="sync_password_lost">The saved password can\'t be read. Enter it again and tap Connect.</string>
+    <string name="sync_library_changed">This folder holds a different library. Sync with it?</string>
+    <string name="sync_join">Sync with this folder</string>
+    <string name="sync_turn_off">Turn off sync</string>
 </resources>

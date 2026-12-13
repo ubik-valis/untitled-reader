@@ -9,6 +9,7 @@
 | GTK 4, WebKitGTK | Linux app, linked from the system, not shipped | https://gtk.org, https://webkitgtk.org | LGPL-2.1+ | 2026-12-13 |
 | Windows App SDK, WebView2 | Windows app | https://github.com/microsoft/WindowsAppSDK | MIT | 2026-12-13 |
 | xunit, Microsoft.NET.Test.Sdk | Windows tests only, not shipped | https://xunit.net | Apache-2.0, MIT | 2026-12-13 |
+| OkHttp 4.12.0, with Okio | Android app, WebDAV sync requests | https://square.github.io/okhttp/ | Apache-2.0 | 2026-12-13 |
 
 The full list of Rust crates, with versions, is in `core/Cargo.lock` (and the Linux app's lock file);
 `scripts/licences.sh` checks every one of them.

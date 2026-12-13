@@ -110,3 +110,71 @@ To replay one run: `SYNC_SIM_SEED=123 cargo test --release --lib sync::sim::one_
   bindings.
 - Optional end-to-end encryption, off by default, with a passphrase plus a recovery key.
 - Syncing book files, behind a switch per library and over Wi-Fi only by default.
+
+## Connecting an app
+
+Every app does the same, so sync looks and behaves alike everywhere.
+
+**Settings: a "Sync" screen**, opened from the library.
+
+- Choices:
+  - **Off** (the default).
+  - **Folder**: a folder that a cloud app keeps in sync. On Apple devices this includes iCloud
+    Drive. Not on Android.
+  - **WebDAV**: server address, user name and password.
+- One line explains it: "Syncs your reading positions and theme between your devices through
+  storage you choose. Books are not copied."
+- WebDAV fields:
+  - Address hint: `https://cloud.example.org/remote.php/dav/files/NAME/Reader/`.
+  - Note: "For Nextcloud, create an app password under Settings → Security."
+  - **Connect** saves the settings and syncs at once, then shows the result.
+  - The password goes into the system's keychain (Keychain, Android Keystore, Windows
+    Credential Locker, Secret Service) and nowhere else.
+- Status line: "Last synced 14:02 · 2 devices", or the error message, or "Another device uses
+  a newer version of the app; update to sync everything".
+- **Sync now** button.
+- Text size is not synced; it depends on the screen.
+
+**The sync state:**
+
+- The device name is a random lowercase UUID, made once and kept in the app's settings.
+- The state lives in `sync-state.txt` in the app's own data folder:
+  `rc_sync_open(path, device)` / `Core.syncOpen`.
+
+**Values:**
+
+- Position key: `rc_sync_book_key(identifier, fileName)`, where `identifier` is the book
+  metadata's `identifier`.
+- Position value: `"<spine> <progression>"` with 5 decimals, for example `"3 0.25000"`.
+- Theme key: `setting/theme`, with value `paper`, `sepia` or `night`.
+
+**When values change:**
+
+- On every page change the app keeps its own position as before. It also calls
+  `set(key, value, now)`.
+- On a theme change: `set("setting/theme", key, now)`.
+- When a book opens, the app uses `get(key)` if it has a value, because it's the newest from
+  any device. Otherwise it uses its own saved position.
+
+**When to sync** (off the main thread, one sync at a time):
+
+- When the app starts or comes to the front.
+- After closing a book.
+- Every 5 minutes while the app is open.
+- On **Sync now** and **Connect**.
+
+**After a successful sync:**
+
+- `import(key, value, 0)` every position the app knew before sync was on. It never replaces a
+  newer position from another device.
+- If `setting/theme` differs from the current theme, apply it.
+
+**Library changed** (`"error":"libraryChanged"`): ask "This folder holds a different library.
+Sync with it?", with **Sync with this folder** (calls `join_library`, then sync) and **Turn off
+sync**.
+
+**HTTP for WebDAV:**
+
+- Use the system's client.
+- 30-second timeout, no cookies, no redirects to another host.
+- `User-Agent: UntitledReader/<version>`, and nothing personal.

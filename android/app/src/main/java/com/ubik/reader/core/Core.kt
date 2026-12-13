@@ -25,4 +25,42 @@ object Core {
 
     /** All themes with their names and colours, as JSON (design/STYLE.md). */
     external fun themesJson(): String?
+
+    // ---- Sync (docs/SYNC.md, core/src/sync/session.rs). A sync handle is freed once with [syncFree]. ----
+
+    /** Opens the sync state kept at [path], or starts one for [device]. 0 on failure, see [lastError]. */
+    external fun syncOpen(path: String, device: String): Long
+    external fun syncFree(handle: Long)
+
+    /** Sets [key] (or deletes it when [value] is null); [time] in milliseconds since 1970. Never blocks for long. */
+    external fun syncSet(handle: Long, key: String, value: String?, time: Long)
+
+    /** A value known before sync was on; never replaces a newer value from another device. [time] 0 if unknown. */
+    external fun syncImport(handle: Long, key: String, value: String, time: Long)
+
+    /** The current value of [key], or null. Waits while a sync runs: keep it off the main thread then. */
+    external fun syncGet(handle: Long, key: String): String?
+
+    /** After "libraryChanged": sync with the folder as it is. */
+    external fun syncJoinLibrary(handle: Long)
+
+    /** The position key for a book: its own identifier, else its file name. */
+    external fun syncBookKey(identifier: String, fileName: String): String?
+
+    /**
+     * Syncs with a WebDAV server, sending each request through [bridge] on this thread. Blocks:
+     * call it off the main thread. Returns JSON, see session.rs `Outcome::json`.
+     */
+    external fun syncRunWebDav(handle: Long, url: String, user: String, password: String, now: Long, bridge: HttpBridge): String?
 }
+
+/**
+ * Sends one HTTP request for the core's WebDAV sync. [headers] are "Name: value\n" lines.
+ * Returns null when there was no answer (no connection, timeout). Called from Rust by name.
+ */
+fun interface HttpBridge {
+    fun send(method: String, url: String, headers: String, body: ByteArray): HttpResult?
+}
+
+/** An HTTP answer; Rust reads the fields by name. */
+class HttpResult(@JvmField val status: Int, @JvmField val body: ByteArray)

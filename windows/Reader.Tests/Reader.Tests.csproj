@@ -1,5 +1,5 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Tests the C# binding (Reader/CoreBook.cs) against the real core, without the window. -->
+  <!-- Tests the C# bindings (Reader/CoreBook.cs, Reader/CoreSync.cs) against the real core, without the window. -->
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\Reader\CoreBook.cs" Link="CoreBook.cs" />
+    <Compile Include="..\Reader\CoreSync.cs" Link="CoreSync.cs" />
     <None Include="..\..\samples\long-sample.epub" Link="long-sample.epub" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\Reader\native\x64\reader_core.dll" Link="reader_core.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('..\Reader\native\x64\reader_core.dll')" />
   </ItemGroup>

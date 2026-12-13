@@ -75,6 +75,7 @@ struct LibraryView: View {
     @State private var library = Library()
     @State private var importing = false
     @State private var open: ReaderModel?
+    @State private var showsSync = false
     @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
@@ -100,6 +101,9 @@ struct LibraryView: View {
             .navigationTitle("Library")
             .toolbar {
                 ToolbarItem {
+                    Button("Sync", systemImage: "arrow.triangle.2.circlepath") { showsSync = true }
+                }
+                ToolbarItem {
                     Menu("Add Books", systemImage: "plus") {
                         Button("Import EPUB…", systemImage: "square.and.arrow.down") { importing = true }
                         Button("Add Sample Book", systemImage: "book") { library.addSample() }
@@ -113,6 +117,10 @@ struct LibraryView: View {
             .navigationDestination(item: $open) { model in
                 ReaderView(model: model)
             }
+            .onChange(of: open) { old, new in
+                if old != nil, new == nil { SyncManager.shared.syncNow() }  // a book was closed
+            }
+            .sheet(isPresented: $showsSync) { SyncSettingsView() }
             .alert("Can't Open the Book", isPresented: Binding(get: { library.error != nil },
                                                                set: { if !$0 { library.error = nil } })) {
                 Button("OK", role: .cancel) {}
@@ -141,9 +149,18 @@ extension ReaderModel: Hashable {
 
 @main
 struct UntitledReaderApp: App {
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
             LibraryView()
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active: SyncManager.shared.appBecameActive()
+            case .background: SyncManager.shared.appWentToBackground()
+            default: break
+            }
         }
     }
 }

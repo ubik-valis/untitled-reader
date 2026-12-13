@@ -30,7 +30,7 @@ import java.io.ByteArrayInputStream
  * https://book.local/… is answered by the core from inside the book, and nothing else loads.
  * The shared page script (reader-js) turns pages and reports back through [Bridge].
  */
-class ReaderActivity : Activity() {
+class ReaderActivity : Activity(), Sync.Listener {
     private lateinit var book: Book
     private lateinit var web: WebView
     private lateinit var statusRow: LinearLayout
@@ -42,6 +42,7 @@ class ReaderActivity : Activity() {
     private val barButtons = mutableListOf<Button>()
     private val themeButtons = mutableListOf<Pair<ReadingSettings.Theme, Button>>()
     private var bookId = ""
+    private var positionKey = ""
     private var spine = 0
     private var page = 0
     private var pages = 1
@@ -121,15 +122,31 @@ class ReaderActivity : Activity() {
         setContentView(root)
         applyColors()
 
-        val saved = prefs.getString("position.$bookId", null)?.split('|')
-        val startSpine = saved?.getOrNull(0)?.toIntOrNull()?.coerceIn(0, book.spine.size - 1) ?: 0
-        load(startSpine, "rp=${saved?.getOrNull(1)?.toDoubleOrNull() ?: 0.0}")
+        // The synced position is the newest from any device; otherwise this device's own.
+        Sync.rememberIdentifier(bookId, book.identifier)
+        positionKey = Sync.bookKey(book.identifier, bookId)
+        Sync.addListener(this)
+        Sync.get(positionKey) { synced ->
+            if (isDestroyed) return@get
+            val saved = prefs.getString("position.$bookId", null)?.split('|')
+            val own = saved?.getOrNull(0)?.toIntOrNull()?.let { it to (saved?.getOrNull(1)?.toDoubleOrNull() ?: 0.0) }
+            val (startSpine, startProgression) = Sync.parsePosition(synced) ?: own ?: (0 to 0.0)
+            load(startSpine.coerceIn(0, book.spine.size - 1), "rp=$startProgression")
+        }
     }
 
     override fun onDestroy() {
+        Sync.removeListener(this)
         if (::web.isInitialized) web.destroy()
         if (::book.isInitialized) book.close()
         super.onDestroy()
+        // Closing a book sends its position.
+        if (isFinishing && positionKey.isNotEmpty()) Sync.syncSoon()
+    }
+
+    /** Another device chose a theme. */
+    override fun themeChanged(theme: ReadingSettings.Theme) {
+        if (theme != settings.theme) applySettings(settings.copy(theme = theme))
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -205,9 +222,14 @@ class ReaderActivity : Activity() {
     }
 
     private fun change(new: ReadingSettings) {
-        settings = new
+        if (new.theme != settings.theme) Sync.set(Sync.THEME_KEY, new.theme.key)
         getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
             .putInt("fontSize", new.fontSize).putString("theme", new.theme.key).apply()
+        applySettings(new)
+    }
+
+    private fun applySettings(new: ReadingSettings) {
+        settings = new
         book.apply(new)
         applyColors()
         web.evaluateJavascript("reader.restyle()", null)
@@ -275,6 +297,8 @@ class ReaderActivity : Activity() {
                 progression = m.optDouble("progression", 0.0)
                 getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
                     .putString("position.$bookId", "$spine|$progression").apply()
+                // Only a real page change goes to the other devices, not opening the book.
+                if (m.optString("type") == "page") Sync.set(positionKey, Sync.positionValue(spine, progression))
                 updateFooter()
                 if (!firstPageLogged && m.optString("type") == "ready") {
                     firstPageLogged = true
