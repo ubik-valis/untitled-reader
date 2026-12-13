@@ -117,7 +117,7 @@ fn sync_leaves_everything_else_in_the_folder_alone() {
     assert!(cloud.join("Empty Folder").is_dir());
     // Everything new is ours, in our own device folders.
     for p in after.keys().filter(|p| !before.contains_key(*p)) {
-        let s = p.to_string_lossy();
+        let s = p.to_string_lossy().replace('\\', "/"); // Windows writes paths with \
         assert!(s.starts_with("devices/phone/") || s.starts_with("devices/laptop/"), "unexpected file {s}");
         assert!(s.ends_with(".seg"), "unexpected file {s}");
     }
