@@ -87,4 +87,4 @@ own cloud already keeps in sync** (iCloud Drive, OneDrive, Dropbox or Nextcloud 
 folders, Syncthing), **iCloud Drive** on Apple devices, and **WebDAV** (Nextcloud and other
 servers) on every platform. Each device writes only its own append-only files, so no cloud
 ever has to resolve a conflict. Built-in logins for Dropbox, OneDrive or Google Drive may
-follow later.
+follow later. The core part is in place and tested; see [SYNC.md](SYNC.md).

@@ -37,6 +37,11 @@ jobs:
         run: cargo clippy --manifest-path core/Cargo.toml --all-targets --features jni -- -D warnings
       - name: Tests
         run: cargo test --manifest-path core/Cargo.toml --features jni
+      - name: Sync simulator (100,000 random runs)
+        if: runner.os == 'Linux'
+        run: cargo test --release --manifest-path core/Cargo.toml --lib sync::sim
+        env:
+          SYNC_SIM_SEEDS: "100000"
       - name: WebAssembly check
         if: runner.os == 'Linux'
         run: |

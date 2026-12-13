@@ -1,0 +1,112 @@
+# Sync
+
+The reader syncs reading positions and settings between a reader's own devices through storage
+the reader already has. There is no server of ours. This page describes the core part
+(`core/src/sync/`), which every platform shares. The apps don't use it yet.
+
+## Where it can sync
+
+| Storage | How | Platforms |
+|---|---|---|
+| A folder that a cloud app already syncs: iCloud Drive, OneDrive, Dropbox, Nextcloud, Syncthing | `FolderStore` | macOS, Windows, Linux (Android only with limits) |
+| The app's own iCloud Drive folder (the default on Apple devices) | `FolderStore` on the app's iCloud container; files not downloaded yet are waited for | iPhone, iPad, Mac |
+| WebDAV: Nextcloud, ownCloud, many NAS boxes | `WebDavStore`; the platform sends the requests with its own HTTP stack | all |
+
+Sign-ins to Dropbox, OneDrive or Google Drive inside the app may follow later.
+
+## How it avoids trouble with cloud folders
+
+```text
+<sync folder>/
+  devices/
+    <device>/
+      00000001-<checksum>.seg     changes, written once, never changed
+      00000002-<checksum>.seg
+    <other device>/
+      …
+```
+
+- **Each device writes only in its own folder** and never changes a file once written, so two
+  devices never write the same file. A cloud has nothing to merge and can't make "conflicted
+  copies".
+- **A file holds changes to single values**, like "the position in this book" or "the theme".
+  Each change carries a *hybrid logical clock* stamp: wall-clock time, a counter, and the
+  device's name. It's always later than everything the device has seen, even when the device's
+  clock is wrong.
+- **The newest change wins**, the same way on every device, whatever order the files arrive in.
+  Reading a file twice changes nothing. One exception keeps your own edit: if a change from
+  another device arrives that was made without knowing about an edit you haven't sent yet, your
+  edit is kept and stamped again, so it wins everywhere.
+- **Files are checked.** Each ends with a checksum, so a file still downloading or cut short is
+  noticed and read again on a later sync. The checksum is also part of the file's name, so a
+  name never comes back with different content.
+- **A write is confirmed before it counts.** If the outcome is unknown (the connection dropped),
+  the changes go out again in a new file. Copies are harmless.
+- **Tidying up:** a device replaces its own old files with one summary. It deletes old files
+  only after the summary is written, and only files it has read.
+- **A different folder pauses sync.** Once a device has written, its folder must stay there.
+  If it's gone, the app points at a different library or the folder was emptied. Sync pauses
+  until the user chooses to join the folder as it is.
+- **Deleting keeps nothing.** A deletion writes no trace of the old value, and tidying up removes
+  the old files.
+
+## WebDAV
+
+The core speaks the protocol and the app sends the requests (the `Http` trait) with the system's
+own HTTP stack: URLSession, OkHttp, HttpClient or libsoup. The system's TLS protects the
+connection and its proxy settings apply. The core has no network or cryptography code.
+
+- **Requests:** `PROPFIND` (depth 1) lists a folder; `GET` reads; `PUT` with
+  `If-None-Match: *` creates a file without ever replacing one; `MKCOL` makes missing folders,
+  including the library folder itself; `DELETE` removes.
+- **Encryption in transit:** only `https://` addresses are accepted, or `http://` to this
+  computer for testing. Sign-in details, queries and fragments in the address are refused.
+- **Sign-in:** user name and password (for Nextcloud, an app password) are sent as HTTP Basic,
+  which is safe only because the connection is encrypted. The app must keep the password in the
+  system keychain.
+- **Servers that ignore `If-None-Match`:** still safe, because a file's name carries a checksum
+  of its content, so a replaced file holds the same bytes.
+- **Tests:**
+  - An in-memory server that behaves like Nextcloud: absolute and full-URL listings, encoded
+    names, 409 for missing folders, and a variant that ignores `If-None-Match`.
+  - A real Nextcloud on every change to the core (`.github/workflows/sync.yml`).
+
+## The file format
+
+Plain text, one change per line, fields separated by tabs:
+
+```text
+UR-SYNC 1
+device	phone-1234
+S	0001765650000000.000000.phone-1234	-	pos/book.epub	3 0.25
+D	0001765650000500.000000.phone-1234	0001765640000000.000000.laptop-9	setting/theme
+end	2	<checksum>
+```
+
+`S` sets a value and `D` deletes one. The second stamp is the value the change replaced, as the
+device knew it. A newer app version writes a higher version number. Older apps skip such files
+and tell the user to update.
+
+## Tests
+
+`core/src/sync/sim.rs` is a simulator. Two to four devices edit, sync, tidy up, crash and lose
+unsaved state, with clocks off by hours. They work through a fake cloud folder that is slow and
+out of date, and that cuts writes short, loses replies and fails at random. Each run must end
+with every device, plus a new device that joins last, holding the same values.
+
+- Every build runs 3,000 random runs, and the Linux build runs 100,000 more in release mode.
+- Five planted mistakes must each be caught. These are mistakes the design rules out, such as
+  deleting old files before the summary is written.
+- The simulator has found two real problems, both fixed:
+  - A file cut short could block a shared library file for good. So there is no shared file.
+  - After a crash, tidying up could delete a file the device hadn't read.
+
+To replay one run: `SYNC_SIM_SEED=123 cargo test --release --lib sync::sim::one_seed -- --ignored`.
+
+## Not done yet
+
+- Connecting the apps: the device name, where the state is kept, when to sync, settings,
+  each platform's `Http`, keeping the WebDAV password in the keychain, and the C, JNI and C#
+  bindings.
+- Optional end-to-end encryption, off by default, with a passphrase plus a recovery key.
+- Syncing book files, behind a switch per library and over Wi-Fi only by default.

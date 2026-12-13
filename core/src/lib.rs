@@ -14,6 +14,7 @@ pub mod ffi;
 mod jni;
 pub mod json;
 pub mod style;
+pub mod sync;
 mod paths;
 mod rewrite;
 mod settings;

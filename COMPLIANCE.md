@@ -29,3 +29,12 @@ Newest first. Not legal advice.
 | macOS installer | `.pkg` built with Apple's `pkgbuild` / `productbuild`; shows the Apache-2.0 licence, installs into Applications. | Apple tools | Unsigned and not notarised until a Developer ID exists. |
 | Linux packages | `.deb` and `.rpm`. The `.deb` adds one AppArmor rule (`/etc/apparmor.d/untitled-reader`) that lets only this program start WebKitGTK's sandbox on Ubuntu 24.04+; the archive has `allow-sandbox.sh` for the same. | Security | Narrow rule for one path instead of switching the sandbox off. Users are told what it does and how to undo it. |
 | Style | Colours, theme names and the status line now come from the core (`design/STYLE.md`); all text colours meet WCAG AA (body text 7:1), checked by a test. | Accessibility (BFSG spirit) | Done. |
+
+## 2026-12-13: Sync core and WebDAV (not yet used by the apps)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Data sent | Code to sync reading positions and settings through the user's own storage (a synced folder, the app's iCloud Drive folder, or the user's own WebDAV server). No server of ours, no third party chosen by us. **The apps don't use it yet.** | DSGVO, TDDDG § 25, Apple 5.1.1 | Owner decided the design (folder, iCloud Drive, WebDAV first). Before the apps switch it on: update the privacy policy (what is synced, where it goes, that the user picks the storage, that deleted values may stay in files other devices haven't tidied yet), and the App Store privacy labels if needed. |
+| Encryption | WebDAV only over HTTPS, done by the operating system's own TLS; the core has no cryptography. Optional end-to-end encryption comes later. | Export compliance, CLAUDE.md crypto rule | `ITSAppUsesNonExemptEncryption = NO` stays true for now. Revisit when end-to-end encryption ships. |
+| Passwords | WebDAV passwords must be kept in the system keychain, never in the replica file or logs. | Security | To do when the apps are connected. |
+| Test server | CI starts a throw-away Nextcloud container with a random password per run. Nextcloud is only used for testing, not shipped. | Licences (AGPL server, not distributed) | Fine. |

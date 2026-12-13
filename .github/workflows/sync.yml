@@ -1,0 +1,45 @@
+# Sync against a real WebDAV server: a fresh Nextcloud in a container, made for this run only
+# and thrown away afterwards.
+name: Sync (Nextcloud)
+
+on:
+  push:
+    branches: [main]
+    paths: ["core/**", ".github/workflows/sync.yml"]
+  pull_request:
+    paths: ["core/**", ".github/workflows/sync.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  nextcloud:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: Start Nextcloud
+        run: |
+          # A throw-away test password, made for this run.
+          pw="$(openssl rand -hex 16)"
+          echo "::add-mask::$pw"
+          echo "WEBDAV_PASSWORD=$pw" >> "$GITHUB_ENV"
+          docker run -d --name nextcloud -p 8080:80 \
+            -e SQLITE_DATABASE=nextcloud -e NEXTCLOUD_ADMIN_USER=reader -e NEXTCLOUD_ADMIN_PASSWORD="$pw" \
+            -e NEXTCLOUD_TRUSTED_DOMAINS=localhost nextcloud:stable-apache
+          for i in $(seq 1 90); do
+            if curl -fs http://localhost:8080/status.php | grep -q '"installed":true'; then
+              curl -fs http://localhost:8080/status.php; echo; exit 0
+            fi
+            sleep 4
+          done
+          docker logs nextcloud | tail -50; exit 1
+      - name: Sync tests against Nextcloud
+        run: cargo test --manifest-path core/Cargo.toml --test webdav_live -- --nocapture
+        env:
+          WEBDAV_URL: http://localhost:8080/remote.php/dav/files/reader
+          WEBDAV_USER: reader
+      - name: What the devices left on the server
+        if: always()
+        run: docker exec -u www-data nextcloud find /var/www/html/data/reader/files -type f | sort | head -50
