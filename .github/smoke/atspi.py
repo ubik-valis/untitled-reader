@@ -38,7 +38,7 @@ def main():
             hit = find(app, name)
             if hit:
                 action = hit.get_action_iface()
-                if action and action.get_n_actions() > 0:
+                if hit.get_role() == Atspi.Role.PUSH_BUTTON and action and action.get_n_actions() > 0:
                     action.do_action(0)
                     print(f"pressed {name!r}")
                     return

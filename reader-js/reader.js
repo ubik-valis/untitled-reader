@@ -166,6 +166,14 @@
     else post({ type: 'menu' });
   });
 
+  // Clicking an edge quickly several times turns several pages; without this the second click
+  // would select a word, and taps are ignored while text is selected.
+  document.addEventListener('mousedown', function (e) {
+    if (e.detail < 2) return;
+    var x = e.clientX / viewWidth();
+    if (x < 0.3 || x > 0.7) e.preventDefault();
+  });
+
   var touchX = null;
   document.addEventListener('touchstart', function (e) {
     touchX = e.touches.length === 1 ? e.touches[0].clientX : null;

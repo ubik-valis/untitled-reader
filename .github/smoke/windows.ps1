@@ -38,16 +38,17 @@ function Start-App {
 }
 function Find($name) {
   $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $name)
-  for ($i = 0; $i -lt 20; $i++) {
+  for ($i = 0; $i -lt 6; $i++) {
     $e = $script:win.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c)
     if ($e) { return $e }
     Start-Sleep -Milliseconds 500
   }
   Write-Host "FAILED to find $name"
 }
-function Press($name) {
+# Press by accessible name; if it can't be found, say so and click where the control sits.
+function Press($name, $x = 0, $y = 0) {
   $e = Find $name
-  if (-not $e) { return }
+  if (-not $e) { if ($x) { [W]::Click($x, $y); Write-Host "clicked $name at $x,$y instead" }; return }
   try { $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Write-Host "pressed $name" }
   catch { $r = $e.Current.BoundingRectangle; [W]::Click([int]($r.X + $r.Width / 2), [int]($r.Y + $r.Height / 2)); Write-Host "clicked $name" }
 }
@@ -70,8 +71,10 @@ Shot 'opened' 8
 [W]::Click(850, 380); Shot 'next-page-2'
 [W]::Key(0x27); Shot 'key-right'
 [W]::Click(450, 380); Shot 'controls'
-Press 'Next theme'; Press 'Larger text'; Press 'Larger text'; Shot 'night-larger' 3
-Press 'Table of contents'; Shot 'contents'
+$c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
+Write-Host ("buttons: " + (($script:win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $c) | ForEach-Object { $_.Current.Name }) -join ' | '))
+Press 'Next theme' 573 618; Press 'Larger text' 514 618; Press 'Larger text' 514 618; Shot 'night-larger' 3
+Press 'Table of contents' 401 618; Shot 'contents'
 [W]::Key(0x1B); Shot 'after-contents'
 [W]::Click(30, 380); [W]::Click(30, 380); [W]::Click(30, 380); Shot 'back-three'
 $p.CloseMainWindow() | Out-Null; Start-Sleep 3; if (-not $p.HasExited) { $p.Kill() }

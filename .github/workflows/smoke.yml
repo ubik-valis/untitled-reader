@@ -6,14 +6,23 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release to test (empty = newest)
+        description: Release to test (empty = newest; "main" = build the current code first)
         required: false
 
 permissions:
   contents: read
 
 jobs:
+  build:
+    if: inputs.tag == 'main'
+    uses: ./.github/workflows/build.yml
+    with:
+      package: true
+      version: 0.0.0-main
+
   linux:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'failure' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -22,13 +31,20 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libgtk-4-1 libwebkitgtk-6.0-4 \
             xvfb xdotool imagemagick at-spi2-core python3-gi gir1.2-atspi-2.0 dbus-x11
+      - uses: actions/download-artifact@v4
+        if: inputs.tag == 'main'
+        with:
+          name: linux-x86_64
+          path: rel
       - name: Download the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ inputs.tag }}"
-          [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
-          gh release download "$tag" -p '*linux-x86_64.tar.gz' -D rel
+          if [ "$tag" != main ]; then
+            [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+            gh release download "$tag" -p '*linux-x86_64.tar.gz' -D rel
+          fi
           tar -C rel -xzf rel/*.tar.gz
       - name: Run and click through
         run: |
@@ -43,18 +59,27 @@ jobs:
           path: shots
 
   windows:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result != 'failure' }}
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        if: inputs.tag == 'main'
+        with:
+          name: windows
+          path: rel
       - name: Download the release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="${{ inputs.tag }}"
-          [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
-          gh release download "$tag" -p '*windows-x64.zip' -D rel
-          cd rel && 7z x -y -bso0 *.zip
+          if [ "$tag" != main ]; then
+            [ -n "$tag" ] || tag=$(gh release list --limit 1 --json tagName --jq '.[0].tagName')
+            gh release download "$tag" -p '*windows-x64.zip' -D rel
+          fi
+          cd rel && rm -f *arm64*.zip && 7z x -y -bso0 *.zip
       - name: Run and click through
         shell: powershell
         run: |
