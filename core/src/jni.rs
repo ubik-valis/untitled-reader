@@ -194,6 +194,11 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_themesJson(env: *mu
     guard(ptr::null_mut(), || unsafe { new_string(env, &crate::style::themes_json()) })
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_looksJson(env: *mut JNIEnv, _: jclass) -> jstring {
+    guard(ptr::null_mut(), || unsafe { new_string(env, &crate::style::looks_json()) })
+}
+
 // ---- Sync (see ffi_sync.rs and docs/SYNC.md) ----
 
 use crate::sync::session::{self, Session};

@@ -4,7 +4,7 @@
 //!
 //! Keys the apps share (so every platform reads the others' values):
 //! - `pos/<book>` = `"<spine index> <progression 0…1>"`, `<book>` from [`book_key`];
-//! - `setting/theme` = `paper`, `sepia` or `night`. Text size is not synced: it depends on the
+//! - `setting/theme` = `paper`, `sepia`, `night` or `nordic`. Text size is not synced: it depends on the
 //!   screen.
 
 use std::collections::BTreeMap;

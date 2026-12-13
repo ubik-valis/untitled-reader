@@ -21,6 +21,7 @@ pub enum Theme {
     Paper,
     Sepia,
     Night,
+    Nordic,
 }
 
 impl Default for Settings {
@@ -42,6 +43,7 @@ impl Theme {
         match s {
             "sepia" => Theme::Sepia,
             "night" => Theme::Night,
+            "nordic" => Theme::Nordic,
             _ => Theme::Paper,
         }
     }

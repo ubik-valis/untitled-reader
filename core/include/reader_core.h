@@ -52,6 +52,9 @@ char *rc_book_status_json(const RcBook *book, uint32_t spine_index, int64_t page
 /* All themes with their names and colours, as JSON. Free with rc_string_free. */
 char *rc_themes_json(void);
 
+/// The app's looks (Paper, Night, Nordic, Glass) with their colours, as JSON.
+char *rc_looks_json(void);
+
 /* ---- Sync (docs/SYNC.md) ----
    A sync handle may be used from several threads. rc_sync_run_* block: call them on a
    background thread. Outcomes are JSON:

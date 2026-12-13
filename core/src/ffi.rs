@@ -184,6 +184,13 @@ pub extern "C" fn rc_themes_json() -> *mut c_char {
     guard(ptr::null_mut(), || string_out(crate::style::themes_json()))
 }
 
+/// The app's looks (Paper, Night, Nordic, Glass) with their colours, as JSON
+/// (see `crate::style::looks_json`).
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_looks_json() -> *mut c_char {
+    guard(ptr::null_mut(), || string_out(crate::style::looks_json()))
+}
+
 /// # Safety
 /// `bytes` must come from `rc_book_resource` and be freed once.
 #[unsafe(no_mangle)]
