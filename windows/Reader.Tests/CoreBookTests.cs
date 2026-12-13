@@ -57,4 +57,15 @@ public class CoreBookTests
         try { Assert.Throws<InvalidDataException>(() => CoreBook.Open(path)); }
         finally { File.Delete(path); }
     }
+
+    [Fact]
+    public void StatusLineAndThemesComeFromTheCore()
+    {
+        using var book = CoreBook.Open(Sample);
+        var (chapter, status) = book.Status(1, 3, 12, 0.5);
+        Assert.Equal("Chapter 2", chapter);
+        Assert.StartsWith("Page 4 of 12 · ", status);
+        Assert.Equal(new[] { "Paper", "Sepia", "Night" }, ThemeStyle.All.Select(t => t.Label));
+        Assert.Equal((0xE1, 0x81, 0x54), ((int, int, int))ThemeStyle.Rgb(ThemeStyle.Of(Theme.Night).Accent));
+    }
 }

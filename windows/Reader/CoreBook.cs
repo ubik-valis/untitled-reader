@@ -160,10 +160,10 @@ public sealed record ThemeStyle(string Key, string Label, string Background, str
 
     public static ThemeStyle Of(Theme t) => All.First(s => s.Key == t.ToString().ToLowerInvariant());
 
-    /// <summary>A colour from "#rrggbb".</summary>
-    public static Windows.UI.Color Color(string hex)
+    /// <summary>"#rrggbb" as red, green, blue.</summary>
+    public static (byte R, byte G, byte B) Rgb(string hex)
     {
         var v = Convert.ToUInt32(hex.TrimStart('#'), 16);
-        return Windows.UI.Color.FromArgb(255, (byte)(v >> 16), (byte)(v >> 8), (byte)v);
+        return ((byte)(v >> 16), (byte)(v >> 8), (byte)v);
     }
 }

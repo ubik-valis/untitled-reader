@@ -125,6 +125,12 @@ public sealed class MainWindow : Window
 
     private Grid? bottomHostRef;
 
+    private static Windows.UI.Color Hex(string hex)
+    {
+        var (r, g, b) = ThemeStyle.Rgb(hex);
+        return Windows.UI.Color.FromArgb(255, r, g, b);
+    }
+
     private Button BarButton(string label, string name, Action action)
     {
         var b = new Button { Content = label, FontSize = 18, MinWidth = 44, Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0) };
@@ -319,16 +325,16 @@ public sealed class MainWindow : Window
     {
         // The theme's colours come from the core (design/STYLE.md).
         var style = ThemeStyle.Of(state.Settings.Theme);
-        var bg = ThemeStyle.Color(style.Background);
-        var accent = new SolidColorBrush(ThemeStyle.Color(style.Accent));
-        var bar = new SolidColorBrush(ThemeStyle.Color(style.Bar));
+        var bg = Hex(style.Background);
+        var accent = new SolidColorBrush(Hex(style.Accent));
+        var bar = new SolidColorBrush(Hex(style.Bar));
         reader.Background = new SolidColorBrush(bg);
         web.DefaultBackgroundColor = bg;
         statusRow.Background = new SolidColorBrush(bg);
-        chapterText.Foreground = statusText.Foreground = new SolidColorBrush(ThemeStyle.Color(style.Secondary));
+        chapterText.Foreground = statusText.Foreground = new SolidColorBrush(Hex(style.Secondary));
         topBar.Background = bar;
         if (bottomHostRef is not null) bottomHostRef.Background = bar;
-        titleText.Foreground = new SolidColorBrush(ThemeStyle.Color(style.Text));
+        titleText.Foreground = new SolidColorBrush(Hex(style.Text));
         foreach (var b in barButtons) b.Foreground = accent;
         foreach (var (t, b) in themeButtons)
         {
