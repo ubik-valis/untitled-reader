@@ -22,6 +22,60 @@ struct SyncOutcome: Decodable, Sendable {
     }
 }
 
+/// A WebDAV provider people pick from a list (`rc_sync_presets_json`).
+struct SyncPreset: Decodable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    /// Whether the person types a server name (Nextcloud, Seafile, other servers).
+    let needsServer: Bool
+    /// What the user name field is called for this provider.
+    let userLabel: String
+    /// One short line shown under the fields.
+    let help: String
+    var documented: Bool?
+
+    /// The preset where the person types the whole address.
+    static let otherID = "webdav"
+
+    static func parse(_ json: String) -> [SyncPreset] {
+        (try? JSONDecoder().decode([SyncPreset].self, from: Data(json.utf8))) ?? []
+    }
+}
+
+/// A cloud folder found on this computer (`rc_sync_find_folders`). Sync uses `path`, the
+/// "Reader" folder inside `root`.
+struct FoundFolder: Decodable, Identifiable, Hashable, Sendable {
+    let provider: String
+    let name: String
+    let root: String
+    let path: String
+    var id: String { root }
+
+    static func parse(_ json: String) -> [FoundFolder] {
+        (try? JSONDecoder().decode([FoundFolder].self, from: Data(json.utf8))) ?? []
+    }
+}
+
+/// The answer of a connection test (`rc_sync_check_*`) or of `rc_sync_preset_address`.
+struct SyncCheck: Decodable, Sendable, Equatable {
+    let ok: Bool
+    var createOnly: Bool?
+    var address: String?
+    var message: String?
+
+    static func failure(_ message: String) -> SyncCheck { SyncCheck(ok: false, message: message) }
+
+    static func parse(_ json: String) -> SyncCheck {
+        (try? JSONDecoder().decode(SyncCheck.self, from: Data(json.utf8))) ?? .failure("The test didn't work. Try again.")
+    }
+
+    static func decode(_ p: UnsafeMutablePointer<CChar>?) -> SyncCheck {
+        guard let p else { return .failure("The test didn't work. Try again.") }
+        defer { rc_string_free(p) }
+        return parse(String(cString: p))
+    }
+}
+
 /// The core's sync state for this device. The handle is safe to use from several threads; the
 /// `run…` calls block and must not run on the main thread.
 final class CoreSync: @unchecked Sendable {
@@ -57,6 +111,36 @@ final class CoreSync: @unchecked Sendable {
 
     func runWebDAV(url: String, user: String, password: String) -> SyncOutcome {
         SyncOutcome.decode(rc_sync_run_webdav(handle, url, user, password, CoreSync.ms(.now), webDAVSend, nil))
+    }
+
+    // MARK: Setting up
+
+    /// Tests a folder before it is saved. Blocks: call off the main thread.
+    func checkFolder(_ path: String) -> SyncCheck {
+        SyncCheck.decode(rc_sync_check_folder(handle, path))
+    }
+
+    /// Tests a WebDAV place before it is saved. Blocks: call off the main thread.
+    func checkWebDAV(url: String, user: String, password: String) -> SyncCheck {
+        SyncCheck.decode(rc_sync_check_webdav(handle, url, user, password, webDAVSend, nil))
+    }
+
+    static func presets() -> [SyncPreset] {
+        guard let p = rc_sync_presets_json() else { return [] }
+        defer { rc_string_free(p) }
+        return SyncPreset.parse(String(cString: p))
+    }
+
+    /// The WebDAV address for a preset: `ok` with `address`, or a `message` saying what to type.
+    static func presetAddress(id: String, server: String, user: String) -> SyncCheck {
+        SyncCheck.decode(rc_sync_preset_address(id, server, user))
+    }
+
+    /// Cloud folders the core finds on this computer (reads a few small files: call off the main thread).
+    static func findFolders() -> [FoundFolder] {
+        guard let p = rc_sync_find_folders() else { return [] }
+        defer { rc_string_free(p) }
+        return FoundFolder.parse(String(cString: p))
     }
 
     static func bookKey(identifier: String, fileName: String) -> String {

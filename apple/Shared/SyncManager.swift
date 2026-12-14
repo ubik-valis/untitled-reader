@@ -1,6 +1,9 @@
 import Foundation
 import SwiftUI
 import os
+#if os(macOS)
+import AppKit
+#endif
 
 private let log = Logger(subsystem: "com.ubik.untitledreader", category: "sync")
 
@@ -24,9 +27,20 @@ final class SyncManager {
     }
 
     var mode: Mode { didSet { defaults.set(mode.rawValue, forKey: "sync.mode") } }
-    var webDAVURL: String { didSet { defaults.set(webDAVURL, forKey: "sync.webdav.url") } }
-    var webDAVUser: String { didSet { defaults.set(webDAVUser, forKey: "sync.webdav.user") } }
+    /// The saved WebDAV place. Only changed by a connection that passed its test.
+    private(set) var webDAVURL: String { didSet { defaults.set(webDAVURL, forKey: "sync.webdav.url") } }
+    private(set) var webDAVUser: String { didSet { defaults.set(webDAVUser, forKey: "sync.webdav.user") } }
+    /// The provider picked for WebDAV (a preset id) and the server typed for it, so the form
+    /// shows them again.
+    private(set) var webDAVPreset: String { didSet { defaults.set(webDAVPreset, forKey: "sync.webdav.preset") } }
+    private(set) var webDAVServer: String { didSet { defaults.set(webDAVServer, forKey: "sync.webdav.server") } }
+    /// A connection test is running.
+    private(set) var checking = false
+    /// What the last connection test found wrong, in plain words; shown next to the fields.
+    var setupProblem: String?
     private(set) var folderName: String?
+    /// The folder sync uses, for showing which suggestion is in use.
+    private(set) var folderPath: String?
     private(set) var running = false
     private(set) var status = "Not synced yet"
     var libraryChanged = false
@@ -41,6 +55,10 @@ final class SyncManager {
         mode = Mode(rawValue: defaults.string(forKey: "sync.mode") ?? "") ?? .off
         webDAVURL = defaults.string(forKey: "sync.webdav.url") ?? ""
         webDAVUser = defaults.string(forKey: "sync.webdav.user") ?? ""
+        webDAVServer = defaults.string(forKey: "sync.webdav.server") ?? ""
+        // Someone who typed an address before presets existed keeps it under "Other".
+        webDAVPreset = defaults.string(forKey: "sync.webdav.preset")
+            ?? (defaults.string(forKey: "sync.webdav.url")?.isEmpty == false ? SyncPreset.otherID : "nextcloud")
         let device: String
         if let d = defaults.string(forKey: "sync.device") {
             device = d
@@ -50,7 +68,17 @@ final class SyncManager {
         }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         core = CoreSync(statePath: base.appendingPathComponent("sync-state.txt").path, device: device)
-        folderName = resolveFolder()?.lastPathComponent
+        let folder = resolveFolder()
+        folderName = folder?.lastPathComponent
+        folderPath = folder?.standardizedFileURL.path
+        // Remember the place in use before this version, so changing it later joins the library.
+        if defaults.string(forKey: Self.placeKey) == nil {
+            switch mode {
+            case .folder: if let folderPath { defaults.set("folder:" + folderPath, forKey: Self.placeKey) }
+            case .webdav: if !webDAVURL.isEmpty { defaults.set("webdav:" + webDAVURL + "\n" + webDAVUser, forKey: Self.placeKey) }
+            case .off: break
+            }
+        }
     }
 
     // MARK: Values from the reader
@@ -76,21 +104,57 @@ final class SyncManager {
 
     private static let bookmarkKey = "sync.folder.bookmark"
 
-    func chooseFolder(_ url: URL) {
-        let scoped = url.startAccessingSecurityScopedResource()
-        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    /// Uses a folder the person picked: tests it, and saves it only if sync can use it. With
+    /// `makeReaderFolder`, sync uses a "Reader" folder inside it (made if needed), so it never
+    /// mixes with the person's own files.
+    func chooseFolder(_ url: URL, makeReaderFolder: Bool = false) {
+        guard !checking, let core else { return }
         #if os(macOS)
         let options: URL.BookmarkCreationOptions = [.withSecurityScope]
         #else
         let options: URL.BookmarkCreationOptions = []
         #endif
+        checking = true
+        setupProblem = nil
+        Task.detached(priority: .userInitiated) {
+            let (check, folder, bookmark) = SyncManager.testFolder(url, makeReaderFolder: makeReaderFolder,
+                                                                   options: options, core: core)
+            await MainActor.run {
+                self.checking = false
+                guard check.ok, let folder, let bookmark else {
+                    self.setupProblem = check.message ?? "This folder can't be used for sync."
+                    return
+                }
+                self.defaults.set(bookmark, forKey: Self.bookmarkKey)
+                self.folderName = folder.lastPathComponent
+                self.folderPath = folder.standardizedFileURL.path
+                self.mode = .folder
+                self.placeSaved("folder:" + folder.standardizedFileURL.path)
+            }
+        }
+    }
+
+    /// Makes the Reader folder if asked, runs the connection test and makes the bookmark, all
+    /// while the folder is open to the app. Runs off the main thread.
+    nonisolated private static func testFolder(_ url: URL, makeReaderFolder: Bool, options: URL.BookmarkCreationOptions,
+                                               core: CoreSync) -> (SyncCheck, URL?, Data?) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        var folder = url
+        if makeReaderFolder {
+            folder = url.appendingPathComponent("Reader", isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            } catch {
+                return (.failure("Couldn't make the Reader folder: \(error.localizedDescription)"), nil, nil)
+            }
+        }
+        let check = core.checkFolder(folder.path)
+        guard check.ok else { return (check, nil, nil) }
         do {
-            defaults.set(try url.bookmarkData(options: options), forKey: Self.bookmarkKey)
-            folderName = url.lastPathComponent
-            mode = .folder
-            syncNow()
+            return (check, folder, try folder.bookmarkData(options: options))
         } catch {
-            status = "This folder can't be used: \(error.localizedDescription)"
+            return (.failure("This folder can't be used: \(error.localizedDescription)"), nil, nil)
         }
     }
 
@@ -107,15 +171,115 @@ final class SyncManager {
 
     // MARK: WebDAV
 
-    func connect(password: String) {
-        webDAVURL = webDAVURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !SyncPassword.save(password, user: webDAVUser) {
-            status = "The password can't be kept in the Keychain."
+    /// Tests a WebDAV place and saves it only if sync can use it. `server` and `address` are
+    /// used as the preset needs them; an empty password keeps the one in the Keychain.
+    func connect(preset: String, server: String, address: String, user: String, password typed: String) {
+        guard !checking, let core else { return }
+        setupProblem = nil
+        let user = user.trimmingCharacters(in: .whitespacesAndNewlines)
+        let typedAddress = preset == SyncPreset.otherID ? address : server
+        let answer = CoreSync.presetAddress(id: preset, server: typedAddress, user: user)
+        guard answer.ok, let url = answer.address else {
+            setupProblem = answer.message ?? "Check the server address."
             return
         }
-        mode = .webdav
+        let password = typed.isEmpty ? (SyncPassword.read(user: user) ?? "") : typed
+        checking = true
+        Task.detached(priority: .userInitiated) {
+            let check = core.checkWebDAV(url: url, user: user, password: password)
+            await MainActor.run {
+                self.checking = false
+                guard check.ok else {
+                    self.setupProblem = check.message ?? "Couldn't connect to the server."
+                    return
+                }
+                if !SyncPassword.save(password, user: user) {
+                    self.setupProblem = "The password can't be kept in the Keychain."
+                    return
+                }
+                self.webDAVPreset = preset
+                self.webDAVServer = preset == SyncPreset.otherID ? "" : server.trimmingCharacters(in: .whitespacesAndNewlines)
+                self.webDAVURL = url
+                self.webDAVUser = user
+                self.mode = .webdav
+                self.placeSaved("webdav:" + url + "\n" + user)
+            }
+        }
+    }
+
+    /// After a place passed its test and was saved: if it differs from the last one, this
+    /// device's entries go up to it again (join_library); then sync.
+    private func placeSaved(_ place: String) {
+        let previous = defaults.string(forKey: Self.placeKey)
+        defaults.set(place, forKey: Self.placeKey)
+        if let previous, previous != place {
+            core?.joinLibrary()
+        }
+        libraryChanged = false
         syncNow()
     }
+
+    private static let placeKey = "sync.place"
+
+    #if os(macOS)
+    // MARK: Suggested places (Mac)
+
+    /// Cloud folders on this Mac, offered at the top of Sync.
+    private(set) var suggestions: [FoundFolder] = []
+
+    func findSuggestions() {
+        Task.detached(priority: .utility) {
+            let found = SyncManager.cloudFolders()
+            await MainActor.run { self.suggestions = found }
+        }
+    }
+
+    func isInUse(_ found: FoundFolder) -> Bool {
+        guard mode == .folder, let folderPath else { return false }
+        let root = URL(fileURLWithPath: found.root, isDirectory: true).standardizedFileURL.path
+        return folderPath == root || folderPath == URL(fileURLWithPath: found.path).standardizedFileURL.path
+    }
+
+    /// The core's list, plus the same places in the person's real home folder: the app is
+    /// sandboxed, so HOME (where the core looks) is the app's own container.
+    nonisolated static func cloudFolders() -> [FoundFolder] {
+        var found = CoreSync.findFolders()
+        guard let pw = getpwuid(getuid()), let dir = pw.pointee.pw_dir else { return found }
+        let home = URL(fileURLWithPath: String(cString: dir), isDirectory: true)
+        found += folders(in: home, existing: Set(found.map(\.root)))
+        return found
+    }
+
+    /// The Mac's cloud folders under `home` that aren't in `existing` (same order as the core:
+    /// iCloud Drive first, then by how many people use them).
+    nonisolated static func folders(in home: URL, existing: Set<String> = []) -> [FoundFolder] {
+        let fm = FileManager.default
+        var out: [FoundFolder] = []
+        var seen = existing
+        func add(_ provider: String, _ name: String, _ url: URL) {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue, !seen.contains(url.path) else { return }
+            seen.insert(url.path)
+            out.append(FoundFolder(provider: provider, name: name, root: url.path,
+                                   path: url.appendingPathComponent("Reader", isDirectory: true).path))
+        }
+        add("icloud", "iCloud Drive", home.appendingPathComponent("Library/Mobile Documents/com~apple~CloudDocs", isDirectory: true))
+        let cloud = home.appendingPathComponent("Library/CloudStorage", isDirectory: true)
+        let names = ((try? fm.contentsOfDirectory(atPath: cloud.path)) ?? []).sorted()
+        for n in names where n == "OneDrive-Personal" { add("onedrive", "OneDrive", cloud.appendingPathComponent(n)) }
+        for n in names where n.hasPrefix("OneDrive-") && n != "OneDrive-Personal" {
+            add("onedrive-business", "OneDrive (\(n.dropFirst("OneDrive-".count)))", cloud.appendingPathComponent(n))
+        }
+        for n in names where n.hasPrefix("GoogleDrive-") {
+            for drive in ["My Drive", "Meine Ablage"] { add("googledrive", "Google Drive", cloud.appendingPathComponent(n).appendingPathComponent(drive)) }
+        }
+        for n in names where n == "Dropbox" || n.hasPrefix("Dropbox-") { add("dropbox", "Dropbox", cloud.appendingPathComponent(n)) }
+        add("dropbox", "Dropbox", home.appendingPathComponent("Dropbox", isDirectory: true))
+        for n in names where n.hasPrefix("Box-") { add("box", "Box", cloud.appendingPathComponent(n)) }
+        add("pcloud", "pCloud", home.appendingPathComponent("pCloud Drive", isDirectory: true))
+        return out
+    }
+    #endif
 
     var hasPassword: Bool { SyncPassword.read(user: webDAVUser) != nil }
 
@@ -229,9 +393,21 @@ final class SyncManager {
 
 struct SyncSettingsView: View {
     @Bindable var sync = SyncManager.shared
+    @State private var presets = CoreSync.presets()
+    // What the person is typing; saved only when the connection test passes.
+    @State private var preset = SyncPreset.otherID
+    @State private var server = ""
+    @State private var address = ""
+    @State private var user = ""
     @State private var password = ""
     @State private var choosingFolder = false
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.look) private var look
+
+    private var current: SyncPreset? { presets.first { $0.id == preset } }
+    /// "Other WebDAV server" (or no presets at all): the person types the whole address.
+    private var typesAddress: Bool { current == nil || preset == SyncPreset.otherID }
+    private var rowBackground: Color? { look.glass ? nil : look.surfaceColor }
 
     var body: some View {
         NavigationStack {
@@ -244,38 +420,29 @@ struct SyncSettingsView: View {
                 } footer: {
                     Text("Syncs your reading positions and theme between your devices through storage you choose. Books are not copied.")
                 }
+                .listRowBackground(rowBackground)
+
+                #if os(macOS)
+                if sync.mode != .webdav && !sync.suggestions.isEmpty {
+                    suggestionsSection
+                }
+                #endif
 
                 if sync.mode == .folder {
                     Section {
                         LabeledContent("Folder", value: sync.folderName ?? "None")
                         Button("Choose Folder…") { choosingFolder = true }
+                            .disabled(sync.checking)
+                        checkingRow("Testing the folder…")
+                        problemRow
                     } footer: {
                         Text("Pick a folder in iCloud Drive, or one that Dropbox, OneDrive, Nextcloud or Syncthing keeps in sync. Use the same folder on every device.")
                     }
+                    .listRowBackground(rowBackground)
                 }
 
                 if sync.mode == .webdav {
-                    Section {
-                        TextField("Server address", text: $sync.webDAVURL, prompt: Text("https://cloud.example.org/remote.php/dav/files/NAME/Reader/"))
-                            .textContentType(.URL)
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                        TextField("User name", text: $sync.webDAVUser)
-                            .textContentType(.username)
-                            .autocorrectionDisabled()
-                            #if os(iOS)
-                            .textInputAutocapitalization(.never)
-                            #endif
-                        SecureField("Password", text: $password, prompt: Text(sync.hasPassword ? "Saved in the Keychain" : "Password"))
-                            .textContentType(.password)
-                        Button("Connect") { sync.connect(password: password.isEmpty ? (SyncPassword.read(user: sync.webDAVUser) ?? "") : password) }
-                            .disabled(sync.webDAVURL.isEmpty || sync.webDAVUser.isEmpty || sync.running)
-                    } footer: {
-                        Text("For Nextcloud, create an app password under Settings → Security. The password stays in this device's Keychain.")
-                    }
+                    webDAVSection
                 }
 
                 if sync.mode != .off {
@@ -287,8 +454,9 @@ struct SyncSettingsView: View {
                             }
                         }
                         Button("Sync Now") { sync.syncNow() }
-                            .disabled(sync.running)
+                            .disabled(sync.running || sync.checking)
                     }
+                    .listRowBackground(rowBackground)
                 }
             }
             .formStyle(.grouped)
@@ -303,9 +471,161 @@ struct SyncSettingsView: View {
                 Button("Sync with This Folder") { sync.joinLibrary() }
                 Button("Turn Off Sync", role: .cancel) { sync.turnOff() }
             }
+            .onAppear {
+                preset = sync.webDAVPreset
+                server = sync.webDAVServer
+                address = sync.webDAVURL
+                user = sync.webDAVUser
+                sync.setupProblem = nil
+                #if os(macOS)
+                sync.findSuggestions()
+                #endif
+            }
+            .onChange(of: sync.mode) { sync.setupProblem = nil }
+            .onChange(of: preset) { sync.setupProblem = nil }
         }
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 360)
         #endif
     }
+
+    // MARK: WebDAV
+
+    private var webDAVSection: some View {
+        Section {
+            if !presets.isEmpty {
+                Picker("Provider", selection: $preset) {
+                    ForEach(presets) { Text($0.name).tag($0.id) }
+                }
+            }
+            if typesAddress {
+                TextField("Server address", text: $address, prompt: Text("https://cloud.example.org/remote.php/dav/files/NAME/Reader/"))
+                    .textContentType(.URL)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    #endif
+            } else if current?.needsServer == true {
+                TextField("Server", text: $server, prompt: Text("cloud.example.com"))
+                    .textContentType(.URL)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    #endif
+            }
+            TextField(current?.userLabel ?? "User name", text: $user)
+                .textContentType(.username)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+            SecureField("Password", text: $password,
+                        prompt: Text(user == sync.webDAVUser && sync.hasPassword ? "Saved in the Keychain" : "Password"))
+                .textContentType(.password)
+            HStack(spacing: 12) {
+                Button("Connect") {
+                    sync.connect(preset: typesAddress ? SyncPreset.otherID : preset, server: server, address: address,
+                                 user: user, password: password)
+                    password = ""
+                }
+                .disabled(!canConnect)
+                if sync.checking {
+                    ProgressView().controlSize(.small)
+                    Text("Testing the connection…").foregroundStyle(look.secondaryColor)
+                }
+            }
+            problemRow
+        } footer: {
+            Text(((current?.help).map { $0 + " " } ?? "") + "The password stays in this device's Keychain.")
+        }
+        .listRowBackground(rowBackground)
+    }
+
+    private var canConnect: Bool {
+        if sync.checking || sync.running { return false }
+        if user.trimmingCharacters(in: .whitespaces).isEmpty { return false }
+        if typesAddress { return !address.trimmingCharacters(in: .whitespaces).isEmpty }
+        if current?.needsServer == true { return !server.trimmingCharacters(in: .whitespaces).isEmpty }
+        return true
+    }
+
+    // MARK: Test results
+
+    @ViewBuilder private func checkingRow(_ text: String) -> some View {
+        if sync.checking {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(text).foregroundStyle(look.secondaryColor)
+            }
+        }
+    }
+
+    /// What the connection test found wrong, in plain words (an icon as well as words, never
+    /// colour alone).
+    @ViewBuilder private var problemRow: some View {
+        if let problem = sync.setupProblem {
+            Label {
+                Text(problem).foregroundStyle(look.textColor)
+            } icon: {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(look.accentColor)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("Problem: \(problem)")
+        }
+    }
+
+    // MARK: Suggested places (Mac)
+
+    #if os(macOS)
+    private var suggestionsSection: some View {
+        Section {
+            ForEach(sync.suggestions) { found in
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(found.name).foregroundStyle(look.textColor)
+                        Text(found.root)
+                            .font(.caption)
+                            .foregroundStyle(look.secondaryColor)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer()
+                    if sync.isInUse(found) {
+                        Text("In use").foregroundStyle(look.secondaryColor)
+                    } else {
+                        Button("Use") { use(found) }
+                            .disabled(sync.checking)
+                            .accessibilityLabel("Use \(found.name)")
+                    }
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("\(found.name), \(found.root)")
+            }
+            if sync.mode != .folder { checkingRow("Testing the folder…"); problemRow }
+        } header: {
+            Text("Found on This Mac")
+        } footer: {
+            Text("Click Use, then Open to allow it. Sync keeps its files in a folder named Reader inside.")
+        }
+        .listRowBackground(rowBackground)
+    }
+
+    /// The app is sandboxed, so the person allows the folder once: the folder picker opens
+    /// already showing it.
+    private func use(_ found: FoundFolder) {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.canCreateDirectories = true
+        panel.directoryURL = URL(fileURLWithPath: found.root, isDirectory: true)
+        panel.message = "Click Open to sync through \(found.name)."
+        panel.prompt = "Open"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let root = URL(fileURLWithPath: found.root, isDirectory: true).standardizedFileURL.path
+        sync.chooseFolder(url, makeReaderFolder: url.standardizedFileURL.path == root)
+    }
+    #endif
 }
