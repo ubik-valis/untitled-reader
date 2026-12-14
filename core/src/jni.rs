@@ -394,3 +394,41 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncCheckWebDav(env
     });
     unsafe { new_string(env, &json) }
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_readingRecord(env: *mut JNIEnv, _: jclass, handle: jlong, date: jstring, hour: jint, book: jstring, seconds: jlong, time: jlong) {
+    guard((), || {
+        if let (Some(s), Some(d), Some(b)) = (unsafe { session(handle) }, unsafe { get_string(env, date) }, unsafe { get_string(env, book) }) {
+            crate::reading::record(s, &d, hour.clamp(0, 99) as u32, &b, seconds.max(0) as u64, time.max(0) as u64);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_readingRecordManual(env: *mut JNIEnv, _: jclass, handle: jlong, date: jstring, book: jstring, seconds: jlong, time: jlong) {
+    guard((), || {
+        if let (Some(s), Some(d), Some(b)) = (unsafe { session(handle) }, unsafe { get_string(env, date) }, unsafe { get_string(env, book) }) {
+            crate::reading::record_manual(s, &d, &b, seconds.max(0) as u64, time.max(0) as u64);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_readingSummary(env: *mut JNIEnv, _: jclass, handle: jlong, date: jstring, hour: jint) -> jstring {
+    guard(ptr::null_mut(), || {
+        let (Some(s), Some(d)) = (unsafe { session(handle) }, unsafe { get_string(env, date) }) else { return ptr::null_mut() };
+        let values = s.values();
+        crate::reading::reading_day(&values, &d, hour.clamp(0, 99) as u32)
+            .and_then(|day| crate::reading::summary(&values, &day))
+            .map_or(ptr::null_mut(), |sum| unsafe { new_string(env, &sum.json()) })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_readingDeleteHistory(_: *mut JNIEnv, _: jclass, handle: jlong, time: jlong) {
+    guard((), || {
+        if let Some(s) = unsafe { session(handle) } {
+            crate::reading::delete_history(s, time.max(0) as u64);
+        }
+    })
+}

@@ -14,6 +14,7 @@ pub mod ffi_sync;
 #[cfg(feature = "jni")]
 mod jni;
 pub mod json;
+pub mod reading;
 pub mod style;
 pub mod sync;
 mod paths;

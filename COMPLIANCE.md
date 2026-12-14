@@ -77,3 +77,19 @@ Newest first. Not legal advice.
 | Releases | Releases are published only after every package was installed on clean systems and started (`install-test.yml`). Manual "Release" in the Actions tab; practice runs publish nothing. | ProdHaftG (tested software), CRA | Done. Builds stay unsigned test builds; signing and store accounts are owner decisions (plan §14). |
 | Windows setup | If WebView2 is missing, setup says so and, only if the user clicks Yes, opens Microsoft's WebView2 web page in the browser. Setup downloads and bundles nothing from Microsoft. | No third-party requests without the user's action; Microsoft redistribution terms not needed | Done. Bundling Microsoft's bootstrapper would need the owner to accept Microsoft's terms (plan §14 #3). |
 | CI test server | Windows CI and the smoke test start `scripts/webdav-test-server.py` on 127.0.0.1 with throw-away credentials written in the workflow; they protect nothing. | No secrets in git | Fine: not secrets. |
+
+## 2026-12-14: Reading time, goals and rhythm (core)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Reading time | Seconds read per day, book and hour of day (`time/...`, docs/READING-GOALS.md). Stored like reading positions: on the device and in the user's own sync storage only. No session start/end times (owner decision: daily totals). Can be switched off entirely (records nothing) and deleted on all devices. | DSGVO Art. 5(1)(c), Art. 17 | Privacy policy must describe it, how to turn it off and delete it, and that the storage provider can read it while end-to-end encryption is off. |
+| Goals and rhythm | All off by default. Rest days, 2 free pause days a month, holiday pause, one missed week a quarter forgiven, totals never go down, no missed-day messages, nothing sold (owner decision 2026-12-14, incl. optional daily rhythm). | CLAUDE.md §2 healthy design, DSA Art. 25, UWG | Done in the core; tests check the rules and the wording. Names ("rhythm") are placeholder wording; check before shipping (CLAUDE.md §1 naming). |
+| Health | Not health data; no HealthKit, Health Connect or mindful minutes. | DSGVO Art. 9, Apple 5.1.3 | Fine. |
+| Notifications | None in the core. Apps: off by default, only reminders the user sets, never about missed days. | CLAUDE.md §2 | To do in the apps. |
+
+## 2026-12-14: Finding cloud folders (core `sync::setup`)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Local files read | To suggest a sync folder, the desktop apps read on this computer only: OneDrive environment variables, Dropbox `info.json`, Nextcloud `nextcloud.cfg`, Syncthing `config.xml`, and the folders in `~/Library/CloudStorage`. Files over 1 MB are skipped. Nothing is sent anywhere; only the folder paths are used. | Data minimisation | Fine. |
+| Connection test | Writes, reads and deletes one test file in this device's own folder in the place the user chose, before saving. | — | Fine. |

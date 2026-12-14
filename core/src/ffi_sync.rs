@@ -224,3 +224,43 @@ pub unsafe extern "C" fn rc_sync_check_webdav(sync: *const Session, url: *const 
         }
     })
 }
+
+/// Adds `seconds` of reading `book` (its sync key) at local `date` (yyyy-mm-dd) and `hour`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_reading_record(sync: *const Session, date: *const c_char, hour: u32, book: *const c_char, seconds: u64, now_ms: u64) {
+    guard((), || {
+        let (Some(s), Some(date), Some(book)) = (unsafe { sync.as_ref() }, unsafe { str_in(date) }, unsafe { str_in(book) }) else { return };
+        crate::reading::record(s, date, hour, book, seconds, now_ms);
+    })
+}
+
+/// Adds reading time by hand for `date`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_reading_record_manual(sync: *const Session, date: *const c_char, book: *const c_char, seconds: u64, now_ms: u64) {
+    guard((), || {
+        let (Some(s), Some(date), Some(book)) = (unsafe { sync.as_ref() }, unsafe { str_in(date) }, unsafe { str_in(book) }) else { return };
+        crate::reading::record_manual(s, date, book, seconds, now_ms);
+    })
+}
+
+/// Goals, rhythm and statistics for local `date` and `hour` as JSON (docs/READING-GOALS.md), or
+/// null for a bad date.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_reading_summary(sync: *const Session, date: *const c_char, hour: u32) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let (Some(s), Some(date)) = (unsafe { sync.as_ref() }, unsafe { str_in(date) }) else { return ptr::null_mut() };
+        let values = s.values();
+        let Some(day) = crate::reading::reading_day(&values, date, hour) else { return ptr::null_mut() };
+        crate::reading::summary(&values, &day).map_or(ptr::null_mut(), |sum| string_out(sum.json()))
+    })
+}
+
+/// Removes all reading time, on every device through sync.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_reading_delete_history(sync: *const Session, now_ms: u64) {
+    guard((), || {
+        if let Some(s) = unsafe { sync.as_ref() } {
+            crate::reading::delete_history(s, now_ms);
+        }
+    })
+}

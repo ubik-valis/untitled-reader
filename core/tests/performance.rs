@@ -89,8 +89,8 @@ fn syncing_a_library_of_ten_thousand_books() {
         slowest = slowest.max(one.elapsed());
     }
     budget("record 10,000 positions", t.elapsed(), 4_000);
-    // A page turn runs on the app's main thread; even the one that writes the whole state again
-    // (every 2,000 edits) must not be noticeable.
+    // A page turn runs on the app's main thread and must never be noticeable: the whole state is
+    // written again by sync on its own thread, not by page turns.
     budget("slowest single page turn", slowest, 100);
     let t = Instant::now();
     big.set("pos/id:urn:uuid:book-00007", Some("3 0.33000"), now + 15_000);

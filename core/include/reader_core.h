@@ -104,6 +104,14 @@ char *rc_sync_find_folders(void);
 char *rc_sync_check_folder(const RcSync *sync, const char *folder);
 char *rc_sync_check_webdav(const RcSync *sync, const char *url, const char *user, const char *password, RcHttpSend send, void *ctx);
 
+/* Reading time, goals and rhythm (docs/READING-GOALS.md). Goals are set with rc_sync_set on the
+   goal/... keys. date is the local yyyy-mm-dd, hour the local hour (0-23). */
+void rc_reading_record(const RcSync *sync, const char *date, uint32_t hour, const char *book, uint64_t seconds, uint64_t now_ms);
+void rc_reading_record_manual(const RcSync *sync, const char *date, const char *book, uint64_t seconds, uint64_t now_ms);
+/* JSON summary, or NULL for a bad date. Free with rc_string_free. */
+char *rc_reading_summary(const RcSync *sync, const char *date, uint32_t hour);
+void rc_reading_delete_history(const RcSync *sync, uint64_t now_ms);
+
 void rc_bytes_free(RcBytes bytes);
 void rc_string_free(char *s);
 

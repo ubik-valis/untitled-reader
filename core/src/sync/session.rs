@@ -63,7 +63,12 @@ impl Edit {
 }
 
 /// After this many journal lines the whole state is written again and the journal starts over.
-const JOURNAL_LIMIT: usize = 2_000;
+/// Every sync writes the whole state again on its own background thread and starts a new
+/// journal. A page turn does that only when the journal got this long, which takes months of
+/// reading with sync off: writing the state is slow on some systems (600 ms seen on Windows CI),
+/// and a page turn runs on the app's main thread. Replaying 50,000 lines at start takes about a
+/// tenth of a second.
+const JOURNAL_LIMIT: usize = 50_000;
 
 /// Edits since the state file was last written, one line each, so a page turn appends a line
 /// instead of rewriting the whole state (which grows with the library). The first line names
