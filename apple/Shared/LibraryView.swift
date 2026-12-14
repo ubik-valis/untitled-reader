@@ -436,6 +436,27 @@ struct LibraryView: View {
             } message: {
                 Text("Books already on this device are skipped. Books still in the cloud are downloaded.")
             }
+            .alert("Check for updates automatically?", isPresented: Binding(get: { Updates.shared.asking },
+                                                                           set: { Updates.shared.asking = $0 })) {
+                Button("Check Automatically") { Updates.shared.automatic = true }
+                Button("Not Now", role: .cancel) { Updates.shared.automatic = false }
+            } message: {
+                Text("Once a day, Untitled Reader asks GitHub (where it is published) whether there is a new version. GitHub sees your internet address and the app's version; nothing else is sent. New versions are checked against the app's signature before you're told about them.\n\nYou can change this any time in Appearance.")
+            }
+            .alert(Updates.shared.available.map { "Version \($0.version) is available" } ?? "",
+                   isPresented: Binding(get: { Updates.shared.available != nil },
+                                        set: { if !$0 { Updates.shared.available = nil } })) {
+                Button("Download") {
+                    #if os(macOS)
+                    if let u = Updates.shared.available?.url { NSWorkspace.shared.open(u) }
+                    #endif
+                    Updates.shared.available = nil
+                }
+                Button("Later", role: .cancel) {}
+            } message: {
+                Text("You have version \(Updates.current). Download the new one, open it, and drag it to Applications to replace this one. Your books and settings stay.")
+            }
+            .task { Updates.shared.start() }
             .alert("Books Added", isPresented: Binding(get: { library.summary != nil },
                                                        set: { if !$0 { library.summary = nil } })) {
                 Button("OK", role: .cancel) {}

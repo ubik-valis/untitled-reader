@@ -187,6 +187,18 @@ struct AppearanceSettingsView: View {
                         Text("Books open in a matching page theme until you pick one while reading.")
                     }
                 }
+                if Updates.possible {
+                    Section {
+                        Toggle("Check for updates automatically", isOn: Binding(
+                            get: { Updates.shared.automatic == true },
+                            set: { Updates.shared.automatic = $0 }))
+                        .listRowBackground(look.glass ? nil : look.surfaceColor)
+                    } header: {
+                        Text("Updates")
+                    } footer: {
+                        Text("Version \(Updates.current). Once a day the app asks GitHub for a newer version (GitHub sees your internet address and the app's version) and tells you when one is out.")
+                    }
+                }
             }
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)
