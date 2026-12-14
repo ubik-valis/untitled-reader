@@ -13,6 +13,11 @@ public static class W {
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
   [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
   public static void Click(int x, int y) { SetCursorPos(x, y); mouse_event(2, 0, 0, 0, UIntPtr.Zero); mouse_event(4, 0, 0, 0, UIntPtr.Zero); }
+  public static void Drag(int x1, int y1, int x2, int y2) {
+    SetCursorPos(x1, y1); mouse_event(2, 0, 0, 0, UIntPtr.Zero);
+    for (int i = 1; i <= 12; i++) { SetCursorPos(x1 + (x2 - x1) * i / 12, y1 + (y2 - y1) * i / 12); System.Threading.Thread.Sleep(25); }
+    mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+  }
   public static void Key(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); }
 }
 "@
@@ -162,6 +167,15 @@ Press 'Night' 485 648; Shot 'night'
 Press 'Nordic' 555 648; Shot 'nordic'
 Press 'Contents' 731 24; Shot 'contents'
 [W]::Key(0x1B); Shot 'after-contents'
+# Highlights and notes (docs/ANNOTATIONS.md): select a line of text, take the colour bar's first
+# colour (found by its accessible name inside the page), bookmark the page, open the notes list.
+[W]::Drag(330, 300, 600, 300); Shot 'selection-bar'
+Press 'Yellow highlight'; Shot 'highlighted'
+[W]::Click(450, 380); Start-Sleep 1
+Press 'Bookmark page'; Shot 'bookmarked'
+[W]::Click(450, 380); Start-Sleep 1
+Press 'Notes and highlights'; Shot 'notes-list' 3
+[W]::Key(0x1B); Shot 'notes-closed'
 [W]::Click(30, 380); [W]::Click(30, 380); [W]::Click(30, 380); Shot 'back-three'
 $p.CloseMainWindow() | Out-Null; Start-Sleep 3; if (-not $p.HasExited) { $p.Kill() }
 $p = Start-App
