@@ -144,9 +144,13 @@ public sealed class MainWindow : Window
         // Sync when the app starts and whenever it comes to the front.
         Activated += (_, e) =>
         {
-            if (e.WindowActivationState != WindowActivationState.Deactivated) sync.Run();
+            if (e.WindowActivationState == WindowActivationState.Deactivated) return;
+            sync.Run();
+            // New books in the library folders show up when the app comes to the front.
+            if (screen == Screen.Library) Reload();
         };
         sync.Run();
+        Reload();
     }
 
     private static bool HighContrast
@@ -339,6 +343,9 @@ public sealed class MainWindow : Window
             () => ShowScreen(Screen.Sync), () => ShowScreen(Screen.Settings))
         {
             Visibility = screen == Screen.Library ? Visibility.Visible : Visibility.Collapsed,
+            AddFolder = () => _ = AddFolderAsync(),
+            ManageFolders = () => _ = ManageFoldersAsync(),
+            DropBooks = paths => _ = AddAsync(paths),
         };
         screens.Children.Insert(0, library);
         library.SetBooks(Entries());
@@ -359,7 +366,7 @@ public sealed class MainWindow : Window
         if (next != Screen.Sync && syncPageStale) DropSyncPage();
         if (next == Screen.Sync && syncPage is null)
         {
-            syncPage = new SyncPage(this, state, sync, look, () => ShowScreen(Screen.Library));
+            syncPage = new SyncPage(this, state, sync, look, () => ShowScreen(Screen.Library)) { LibraryFoldersChanged = Reload };
             screens.Children.Add(syncPage);
         }
         if (next == Screen.Settings && settingsPage is null)
@@ -485,54 +492,133 @@ public sealed class MainWindow : Window
 
     private static string BooksFolder => Path.Combine(Folder, "Books");
 
-    private void Reload() => library?.SetBooks(Entries());
+    // ---- The library: the app's own Books folder and any number of library folders ----
+    // Books in library folders are read where they are (nothing is copied), and new books there
+    // show up by themselves. Finding the files and reading each book's details run off the UI
+    // thread, so a big library never freezes the window.
+
+    private static readonly string[] BookKinds = [".epub"];
+    private static readonly string[] PdfKinds = [".pdf"];
+    private static readonly string[] OtherKinds = [".mobi", ".azw3", ".azw", ".cbz", ".fb2", ".djvu"];
+
+    /// <summary>What a book says about itself, read once (by file name, size and date).</summary>
+    private sealed record Meta(string Title, string Authors, string Identifier, byte[]? Cover, string CoverMime);
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Meta> metas = new();
+    private readonly Dictionary<string, ImageSource?> covers = new();
+    private List<string> files = [];
+    private int reloadRound;
+    private bool reading;
+
+    private static string KeyOf(string path)
+    {
+        try { var f = new FileInfo(path); return $"{f.Name}|{f.Length}|{f.LastWriteTimeUtc.Ticks}"; }
+        catch { return Path.GetFileName(path); }
+    }
+
+    /// <summary>The book files: the app's folder first, then each library folder and its folders.
+    /// The same book (name and size) in two places shows once.</summary>
+    private static List<string> FindBooks(IEnumerable<string> folders)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var list = new List<string>();
+        void Take(string f)
+        {
+            try { var fi = new FileInfo(f); if (seen.Add(fi.Name + "|" + fi.Length)) list.Add(f); } catch { }
+        }
+        foreach (var f in Directory.EnumerateFiles(BooksFolder, "*.epub")) Take(f);
+        var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.Hidden | FileAttributes.System };
+        foreach (var dir in folders)
+        {
+            if (!Directory.Exists(dir)) continue;
+            try { foreach (var f in Directory.EnumerateFiles(dir, "*.epub", options)) Take(f); } catch { }
+        }
+        return list;
+    }
+
+    private void Reload()
+    {
+        var round = ++reloadRound;
+        var folders = state.LibraryFolders.ToList();
+        var queue = DispatcherQueue;
+        Task.Run(() =>
+        {
+            List<string> found;
+            try { found = FindBooks(folders); } catch { found = []; }
+            queue.TryEnqueue(() =>
+            {
+                if (round != reloadRound) return;
+                files = found;
+                library?.SetBooks(Entries());
+                ReadMissing();
+            });
+        });
+    }
+
+    /// <summary>Reads the details of books not read yet, 10 at a time, in the background.</summary>
+    private void ReadMissing()
+    {
+        if (reading) return;
+        var missing = files.Where(f => !metas.ContainsKey(KeyOf(f))).ToList();
+        if (missing.Count == 0) return;
+        reading = true;
+        var queue = DispatcherQueue;
+        Task.Run(() =>
+        {
+            for (var i = 0; i < missing.Count; i++)
+            {
+                var path = missing[i];
+                metas[KeyOf(path)] = ReadMeta(path);
+                if (i % 10 == 9 || i == missing.Count - 1) queue.TryEnqueue(() => library?.SetBooks(Entries()));
+            }
+            queue.TryEnqueue(() => { reading = false; ReadMissing(); });
+        });
+    }
+
+    private static Meta ReadMeta(string path)
+    {
+        try
+        {
+            using var b = CoreBook.Open(path);
+            byte[]? cover = null;
+            var mime = "";
+            if (b.Cover is not null && b.Resource("/" + b.Cover) is { } found) { cover = found.Bytes; mime = found.Mime; }
+            return new Meta(b.Title.Trim(), string.Join(", ", b.Authors), b.Identifier, cover, mime);
+        }
+        catch
+        {
+            return new Meta("", "", "", null, "");
+        }
+    }
 
     /// <summary>The books on the shelf: most recently read first, then by title (design/STYLE.md).</summary>
     private List<BookEntry> Entries() =>
-        Directory.GetFiles(BooksFolder, "*.epub")
+        files
             .Select(f =>
             {
-                var info = InfoOf(f);
                 var name = Path.GetFileName(f);
-                return new BookEntry(f, name, info.Title, info.Authors, info.Cover, state.Positions.GetValueOrDefault(name));
+                var key = KeyOf(f);
+                var title = Path.GetFileNameWithoutExtension(f);
+                var authors = "";
+                ImageSource? cover = null;
+                if (metas.TryGetValue(key, out var m))
+                {
+                    // The book's own title; the file name only if it has none.
+                    if (m.Title.Length > 0) title = m.Title;
+                    authors = m.Authors;
+                    if (m.Identifier.Length > 0) identifiers[name] = m.Identifier;
+                    if (!covers.TryGetValue(key, out cover)) covers[key] = cover = m.Cover is null ? null : CoverImage(m.Cover, m.CoverMime);
+                }
+                return new BookEntry(f, name, title, authors, cover, state.Positions.GetValueOrDefault(name));
             })
             .OrderByDescending(b => b.Position?.ReadAt ?? 0)
             .ThenBy(b => b.Title, StringComparer.CurrentCultureIgnoreCase)
             .ToList();
 
-    private sealed record BookInfo(string Title, string Authors, ImageSource? Cover);
-
-    // What each book says about itself, by file name, size and date, so each book is opened only once.
-    private readonly Dictionary<string, BookInfo> infos = new();
-
-    private BookInfo InfoOf(string path)
+    /// <summary>A cover picture from its bytes (made on the UI thread), or null.</summary>
+    private static ImageSource? CoverImage(byte[] bytes, string mime)
     {
-        var file = new FileInfo(path);
-        var key = $"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
-        if (infos.TryGetValue(key, out var known)) return known;
-        var title = "";
-        var authors = "";
-        ImageSource? cover = null;
-        try
-        {
-            using var b = CoreBook.Open(path);
-            title = b.Title.Trim();
-            authors = string.Join(", ", b.Authors);
-            identifiers[file.Name] = b.Identifier;
-            cover = CoverOf(b);
-        }
-        catch { }
-        // The book's own title; the file name only if it has none.
-        if (title.Length == 0) title = Path.GetFileNameWithoutExtension(path);
-        var info = new BookInfo(title, authors, cover);
-        infos[key] = info;
-        return info;
-    }
-
-    /// <summary>The book's cover picture ("cover" in the book info, its bytes from the core), or null.</summary>
-    private static ImageSource? CoverOf(CoreBook b)
-    {
-        if (b.Cover is null || b.Resource("/" + b.Cover) is not { } found) return null;
+        var found = (Bytes: bytes, Mime: mime);
         try
         {
             var stream = new InMemoryRandomAccessStream();
@@ -564,33 +650,112 @@ public sealed class MainWindow : Window
     {
         var picker = new FileOpenPicker();
         WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
-        picker.FileTypeFilter.Add(".epub");
-        var files = await picker.PickMultipleFilesAsync();
-        foreach (var f in files) CopyIn(f.Path);
+        foreach (var k in BookKinds.Concat(PdfKinds).Concat(OtherKinds)) picker.FileTypeFilter.Add(k);
+        var picked = await picker.PickMultipleFilesAsync();
+        if (picked.Count > 0) await AddAsync(picked.Select(f => f.Path).ToList());
+    }
+
+    /// <summary>Adds a folder to the library: its books stay where they are.</summary>
+    private async Task AddFolderAsync()
+    {
+        var picker = new FolderPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        picker.FileTypeFilter.Add("*");
+        var picked = await picker.PickSingleFolderAsync();
+        if (picked is not null) await AddAsync([picked.Path]);
+    }
+
+    /// <summary>
+    /// Files are copied into the app's folder (in the background, skipping books already here);
+    /// folders become library folders, as many as wanted. A summary says what happened.
+    /// </summary>
+    private async Task AddAsync(List<string> paths)
+    {
+        var newFolders = paths.Where(Directory.Exists).Where(d => !state.LibraryFolders.Contains(d, StringComparer.OrdinalIgnoreCase)).ToList();
+        var filesIn = paths.Where(File.Exists).ToList();
+        var books = filesIn.Where(f => BookKinds.Contains(Path.GetExtension(f).ToLowerInvariant())).ToList();
+        var pdfs = filesIn.Count(f => PdfKinds.Contains(Path.GetExtension(f).ToLowerInvariant()));
+        var others = filesIn.Count - books.Count - pdfs;
+        var parts = new List<string>();
+        if (newFolders.Count > 0)
+        {
+            state.LibraryFolders.AddRange(newFolders);
+            state.Save();
+            var count = await Task.Run(() => newFolders.Sum(d =>
+            {
+                try { return Directory.EnumerateFiles(d, "*.epub", new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true }).Count(); }
+                catch { return 0; }
+            }));
+            parts.Add(newFolders.Count == 1
+                ? $"Added the folder \u201c{Path.GetFileName(newFolders[0].TrimEnd('\\'))}\u201d with {count} book{(count == 1 ? "" : "s")}. The books stay where they are, and new books there show up by themselves."
+                : $"Added {newFolders.Count} folders with {count} books. The books stay where they are, and new books there show up by themselves.");
+        }
+        if (books.Count > 0)
+        {
+            var (added, had, failed) = await Task.Run(() =>
+            {
+                int a = 0, h = 0;
+                var f = new List<string>();
+                foreach (var src in books)
+                {
+                    var dest = Path.Combine(BooksFolder, Path.GetFileName(src));
+                    try
+                    {
+                        if (File.Exists(dest) && new FileInfo(dest).Length == new FileInfo(src).Length) { h++; continue; }
+                        // A different book with the same name gets " 2" instead of replacing it.
+                        var n = 2;
+                        while (File.Exists(dest)) dest = Path.Combine(BooksFolder, $"{Path.GetFileNameWithoutExtension(src)} {n++}.epub");
+                        var temp = Path.Combine(BooksFolder, ".incoming-" + Guid.NewGuid().ToString("N"));
+                        try { File.Copy(src, temp); File.Move(temp, dest); a++; }
+                        catch { File.Delete(temp); throw; }
+                    }
+                    catch (Exception e) { f.Add($"{Path.GetFileName(src)} ({e.Message})"); }
+                }
+                return (a, h, f);
+            });
+            if (added > 0) parts.Add($"Added {added} book{(added == 1 ? "" : "s")}.");
+            if (had > 0) parts.Add($"{had} {(had == 1 ? "was" : "were")} already in your library.");
+            if (failed.Count > 0) parts.Add("Couldn't add: " + string.Join("; ", failed.Take(5)) + ".");
+        }
+        if (pdfs > 0) parts.Add($"{pdfs} PDF{(pdfs == 1 ? "" : "s")} can't be read on Windows yet. The Mac and iPhone apps can convert PDFs to EPUB.");
+        if (others > 0) parts.Add($"{others} file{(others == 1 ? " is" : "s are")} in a format this app can't open yet (MOBI, AZW3, CBZ, FB2).");
         Reload();
+        // A few books that just worked need no message: they are on the shelf.
+        if (parts.Count > 0 && !(newFolders.Count == 0 && books.Count <= 3 && pdfs == 0 && others == 0 && parts.Count == 1 && parts[0].StartsWith("Added")))
+            await new ContentDialog { Title = "Books added", Content = new TextBlock { Text = string.Join("\n\n", parts), TextWrapping = TextWrapping.Wrap }, CloseButtonText = "OK", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme }.ShowAsync();
+    }
+
+    /// <summary>The library folders, each with Remove (its books leave the shelf; the files stay).</summary>
+    private async Task ManageFoldersAsync()
+    {
+        var list = new StackPanel { Spacing = 8, MinWidth = 420 };
+        var dialog = new ContentDialog { Title = "Library folders", Content = list, PrimaryButtonText = "Add a folder\u2026", CloseButtonText = "Done", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme };
+        void Fill()
+        {
+            list.Children.Clear();
+            if (state.LibraryFolders.Count == 0)
+                list.Children.Add(new TextBlock { Text = "No library folders yet. Books in a library folder stay where they are, and new books there show up by themselves.", TextWrapping = TextWrapping.Wrap });
+            foreach (var dir in state.LibraryFolders.ToList())
+            {
+                var row = new Grid { ColumnSpacing = 8 };
+                row.ColumnDefinitions.Add(new ColumnDefinition());
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.Children.Add(new TextBlock { Text = dir, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
+                var remove = new Button { Content = "Remove" };
+                AutomationProperties.SetName(remove, "Remove " + dir);
+                remove.Click += (_, _) => { state.LibraryFolders.Remove(dir); state.Save(); Reload(); Fill(); };
+                Grid.SetColumn(remove, 1);
+                row.Children.Add(remove);
+                list.Children.Add(row);
+            }
+        }
+        Fill();
+        if (await dialog.ShowAsync() == ContentDialogResult.Primary) await AddFolderAsync();
     }
 
     private void AddSample()
     {
-        CopyIn(Path.Combine(AppContext.BaseDirectory, "long-sample.epub"));
-        Reload();
-    }
-
-    /// <summary>Copies next to the destination first, so a cut-off copy never looks like a book.</summary>
-    private void CopyIn(string source)
-    {
-        var dest = Path.Combine(BooksFolder, Path.GetFileName(source));
-        var temp = Path.Combine(BooksFolder, ".incoming-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            File.Copy(source, temp);
-            File.Move(temp, dest, overwrite: true);
-        }
-        catch (Exception e)
-        {
-            File.Delete(temp);
-            _ = new ContentDialog { Title = "Can't add the book", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme }.ShowAsync();
-        }
+        _ = AddAsync([Path.Combine(AppContext.BaseDirectory, "long-sample.epub")]);
     }
 
     // ---- Reader ----
@@ -679,7 +844,8 @@ public sealed class MainWindow : Window
     {
         try
         {
-            book = CoreBook.Open(path);
+            // A book in a cloud folder may download first: never on the UI thread.
+            book = await Task.Run(() => CoreBook.Open(path));
         }
         catch (Exception e)
         {
@@ -1041,6 +1207,8 @@ public sealed class State
 {
     public ReadingSettings Settings { get; set; } = new();
     public Dictionary<string, Position> Positions { get; set; } = new();
+    /// <summary>Folders whose books show in the library where they are (any number).</summary>
+    public List<string> LibraryFolders { get; set; } = new();
     /// <summary>Where sync goes; the WebDAV password is kept in Windows Credential Locker instead.</summary>
     public SyncSettings Sync { get; set; } = new();
     /// <summary>The Appearance setting: "auto" (Paper or Night, as Windows is light or dark), "paper", "night", "nordic" or "glass".</summary>

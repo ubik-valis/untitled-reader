@@ -101,7 +101,9 @@ internal sealed class SyncManager : IDisposable
             {
                 if (create) Directory.CreateDirectory(folder);
                 if (!Directory.Exists(folder)) return SetupAnswer.Failed("This folder can't be found. Choose it again.");
-                return s.CheckFolder(folder);
+                var target = SyncFolderFor(folder);
+                Directory.CreateDirectory(target);
+                return s.CheckFolder(target);
             }
             catch (Exception e)
             {
@@ -195,6 +197,35 @@ internal sealed class SyncManager : IDisposable
         }, TaskScheduler.Default);
     }
 
+    /// <summary>
+    /// Sync keeps its own folder and never mixes its files with someone's books: a sync folder is
+    /// used as it is; a folder holding one (iCloud Drive with "Untitled Reader Sync" in it) uses
+    /// that; a folder holding books gets a "Reader" folder inside (the same place the iPhone and
+    /// Mac apps use when given that folder).
+    /// </summary>
+    public static string SyncFolderFor(string picked)
+    {
+        try
+        {
+            if (IsSyncFolder(picked)) return picked;
+            foreach (var child in Directory.EnumerateDirectories(picked))
+                if (IsSyncFolder(child) && !Path.GetFileName(child).StartsWith('.')) return child;
+            if (HoldsBooks(picked)) return Path.Combine(picked, "Reader");
+        }
+        catch { }
+        return picked;
+    }
+
+    private static bool IsSyncFolder(string dir) => Directory.Exists(Path.Combine(dir, "devices"));
+
+    /// <summary>Book files directly in a folder: such a folder is someone's library.</summary>
+    public static bool HoldsBooks(string dir)
+    {
+        string[] kinds = [".epub", ".pdf", ".mobi", ".azw3", ".azw", ".cbz", ".fb2"];
+        try { return Directory.EnumerateFiles(dir).Any(f => kinds.Contains(Path.GetExtension(f).ToLowerInvariant())); }
+        catch { return false; }
+    }
+
     private static (SyncResult, string?) Work(CoreSync s, SyncSettings settings, List<(string Key, string Value)> known)
     {
         try
@@ -204,7 +235,10 @@ internal sealed class SyncManager : IDisposable
             {
                 if (settings.Folder.Length == 0) return (SyncResult.Failed("Choose a folder to sync with."), null);
                 if (!Directory.Exists(settings.Folder)) return (SyncResult.Failed("The sync folder can't be found. Check that it's still there, or choose it again."), null);
-                result = s.RunFolder(settings.Folder, CoreSync.NowMs);
+                // Set up with a books folder before sync made its own folder: use its own folder there.
+                var target = SyncFolderFor(settings.Folder);
+                Directory.CreateDirectory(target);
+                result = s.RunFolder(target, CoreSync.NowMs);
             }
             else
             {

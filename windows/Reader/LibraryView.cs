@@ -49,6 +49,12 @@ internal sealed class LibraryView : Grid
     private IReadOnlyList<BookEntry> books = [];
 
     public Section Current { get; private set; }
+    /// <summary>Add a folder whose books show where they are.</summary>
+    public Action? AddFolder { get; init; }
+    /// <summary>See and remove the library folders.</summary>
+    public Action? ManageFolders { get; init; }
+    /// <summary>Files and folders dropped on the library.</summary>
+    public Action<List<string>>? DropBooks { get; init; }
     public string Query => search.Text;
 
     public LibraryView(Palette look, Section section, string query, Action<BookEntry> open, Action addBooks, Action addSample, Action showSync, Action showSettings)
@@ -57,6 +63,21 @@ internal sealed class LibraryView : Grid
         this.open = open;
         this.addBooks = addBooks;
         this.addSample = addSample;
+        // Books and folders can be dropped anywhere on the library, several at once.
+        AllowDrop = true;
+        DragOver += (_, e) =>
+        {
+            if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+            e.AcceptedOperation = Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy;
+            e.DragUIOverride.Caption = "Add to library";
+        };
+        base.Drop += async (_, e) =>
+        {
+            if (!e.DataView.Contains(Windows.ApplicationModel.DataTransfer.StandardDataFormats.StorageItems)) return;
+            var items = await e.DataView.GetStorageItemsAsync();
+            var paths = items.Select(i => i.Path).Where(p => !string.IsNullOrEmpty(p)).ToList();
+            if (paths.Count > 0) DropBooks?.Invoke(paths);
+        };
         Current = section;
         look.Apply(this);
 
@@ -141,6 +162,14 @@ internal sealed class LibraryView : Grid
         AutomationProperties.SetName(more, "More");
         ToolTipService.SetToolTip(more, "More");
         var menu = new MenuFlyout();
+        var folderItem = new MenuFlyoutItem { Text = "Add a Folder of Books\u2026", Icon = new FontIcon { Glyph = "\uE8F4" } };
+        folderItem.Click += (_, _) => AddFolder?.Invoke();
+        folderItem.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.O, Modifiers = Windows.System.VirtualKeyModifiers.Control | Windows.System.VirtualKeyModifiers.Shift });
+        menu.Items.Add(folderItem);
+        var foldersItem = new MenuFlyoutItem { Text = "Library Folders\u2026", Icon = new FontIcon { Glyph = "\uE838" } };
+        foldersItem.Click += (_, _) => ManageFolders?.Invoke();
+        menu.Items.Add(foldersItem);
+        menu.Items.Add(new MenuFlyoutSeparator());
         var sampleItem = new MenuFlyoutItem { Text = "Add Sample Book" };
         sampleItem.Click += (_, _) => addSample();
         menu.Items.Add(sampleItem);
@@ -242,7 +271,7 @@ internal sealed class LibraryView : Grid
         });
         panel.Children.Add(new TextBlock
         {
-            Text = "Add an EPUB, or try the sample book.",
+            Text = "Add EPUB books or whole folders of them (drop them here), or try the sample book.",
             Foreground = Palette.Brush(look.Secondary),
             TextWrapping = TextWrapping.Wrap,
             HorizontalAlignment = HorizontalAlignment.Center,

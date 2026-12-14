@@ -353,7 +353,29 @@ internal sealed class SyncPage : Grid
         if (!answer.Ok) { ShowProblem(answer.Message); return; }
         Passwords.Remove();
         Save(state.Sync with { Mode = SyncMode.Folder, Folder = path });
+        // A books folder: offer its books to the library too (read where they are).
+        if (SyncManager.HoldsBooks(path) && !state.LibraryFolders.Contains(path, StringComparer.OrdinalIgnoreCase))
+        {
+            var answer2 = await new ContentDialog
+            {
+                Title = "Show these books in your library?",
+                Content = new TextBlock { Text = $"\u201c{Path.GetFileName(path.TrimEnd('\\'))}\u201d has books in it. Sync keeps its own files in a \u201cReader\u201d folder there. The books stay where they are.", TextWrapping = TextWrapping.Wrap },
+                PrimaryButtonText = "Show Books",
+                CloseButtonText = "Not Now",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot,
+            }.ShowAsync();
+            if (answer2 == ContentDialogResult.Primary)
+            {
+                state.LibraryFolders.Add(path);
+                state.Save();
+                LibraryFoldersChanged?.Invoke();
+            }
+        }
     }
+
+    /// <summary>The library folders changed here (a books folder was added).</summary>
+    public Action? LibraryFoldersChanged { get; set; }
 
     private async Task ConnectWebDavAsync()
     {
