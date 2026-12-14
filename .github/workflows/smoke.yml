@@ -109,6 +109,13 @@ jobs:
           $exe = if ($env:INSTALLED) { Get-Item $env:INSTALLED } else { Get-ChildItem rel -Recurse -Filter UntitledReader.exe | Select-Object -First 1 }
           Write-Host "app: $($exe.FullName)"
           .github/smoke/windows.ps1 -App $exe.FullName -Out shots -Dav 'http://127.0.0.1:8081/Reader/'
+      - name: Show the app's crash log, if any
+        if: always()
+        shell: powershell
+        run: |
+          $log = "$env:LOCALAPPDATA\UntitledReader\crash.log"
+          if (Test-Path $log) { Get-Content $log; Copy-Item $log shots\crash.log; Write-Host "::error::The app crashed (see above)" } else { Write-Host "No crash log" }
+          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime','Application Error'; StartTime=(Get-Date).AddHours(-1)} -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object { $_.Message }
       - name: Check what the app synced
         shell: bash
         run: |

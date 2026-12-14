@@ -93,3 +93,9 @@ Newest first. Not legal advice.
 |---|---|---|---|
 | Local files read | To suggest a sync folder, the desktop apps read on this computer only: OneDrive environment variables, Dropbox `info.json`, Nextcloud `nextcloud.cfg`, Syncthing `config.xml`, and the folders in `~/Library/CloudStorage`. Files over 1 MB are skipped. Nothing is sent anywhere; only the folder paths are used. | Data minimisation | Fine. |
 | Connection test | Writes, reads and deletes one test file in this device's own folder in the place the user chose, before saving. | — | Fine. |
+
+## 2026-12-14: Windows crash log
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Crash log | An unhandled error is written to `%LOCALAPPDATA%\UntitledReader\crash.log` (at most 64 KB) on the computer only, so a crash can be found and fixed. It may contain file paths. Nothing is sent; the user can delete it. | DSGVO data minimisation, no telemetry | Fine. Mention in the privacy policy with the other local files. |
