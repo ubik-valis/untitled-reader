@@ -510,6 +510,10 @@
     while (start < end && /\s/.test(t.charAt(start))) start++;
     while (end > start && /\s/.test(t.charAt(end - 1))) end--;
     if (end <= start) return null;
+    // Whole words: a drag that stops inside a word takes the rest of it.
+    var word = /[\p{L}\p{N}\p{M}'’-]/u;
+    while (start > 0 && word.test(t.charAt(start - 1)) && word.test(t.charAt(start))) start--;
+    while (end < t.length && word.test(t.charAt(end)) && word.test(t.charAt(end - 1))) end++;
     return { start: start, end: Math.min(end, start + MAX_QUOTE) };
   }
 
