@@ -102,6 +102,43 @@ import Testing
         #expect(throws: (any Error).self) { try CoreBook(path: url.path) }
     }
 
+    @Test func textSettingsFromThePageAreCheckedAndKept() throws {
+        let fromPage = "font_size=22;font=sans;line_height=1.3;margin=12;justify=0;hyphenate=0;publisher=0"
+        var s = ReadingSettings(fontSize: 21, theme: .sepia)
+        #expect(s.coreString == "font_size=21.0;justify=1;hyphenate=1;theme=sepia")
+        s.setTypography(fromPage)
+        #expect(s.typography == fromPage)
+        #expect(s.coreString == fromPage + ";theme=sepia")
+        // Anything else from the page is ignored: the theme, other characters, too long.
+        for bad in ["theme=night", "font_size=20;theme=paper", "font=sans}body{x", "font=<script>", "font=säns", String(repeating: "a", count: 301), ""] {
+            var t = s
+            t.setTypography(bad)
+            #expect(t.typography == fromPage, "\(bad)")
+        }
+        let book = try sample()
+        book.apply(s)
+        let css = String(decoding: try #require(book.resource(path: "/__reader/settings.css")).data, as: UTF8.self)
+        #expect(css.contains("--r-font-size:22px") && css.contains("--r-set-font:sans") && css.contains("--r-set-publisher:0"))
+    }
+
+    @Test func settingsSavedByAnOlderVersionStillLoad() throws {
+        let old = try JSONDecoder().decode(ReadingSettings.self, from: Data(#"{"fontSize":23,"theme":"night"}"#.utf8))
+        #expect(old.fontSize == 23 && old.theme == .night && old.typography.isEmpty)
+        let empty = try JSONDecoder().decode(ReadingSettings.self, from: Data("{}".utf8))
+        #expect(empty == ReadingSettings())
+    }
+
+    @Test func searchesTheWholeBook() throws {
+        let book = try sample()
+        let json = try #require(book.searchJSON("Chapter"))
+        let answer = try #require(try JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        #expect(answer["query"] as? String == "Chapter")
+        let hits = try #require(answer["hits"] as? [[String: Any]])
+        #expect(hits.count >= 40)
+        #expect(hits.first?["spine"] as? Int == 0)
+        #expect(hits.first?["chapter"] as? String == "Chapter 1")
+    }
+
     @Test func readingSettingsRoundTrip() throws {
         let s = ReadingSettings(fontSize: 22, theme: .sepia)
         let back = try JSONDecoder().decode(ReadingSettings.self, from: JSONEncoder().encode(s))

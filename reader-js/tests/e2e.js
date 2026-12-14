@@ -229,6 +229,24 @@
     var waitKey = Object.keys(sessionStorage).filter(function (k) { return k.indexOf('reader-find:') === 0; })[0];
     ok(waitKey && waitKey.length > 13 && /"hit"/.test(sessionStorage.getItem(waitKey) || ''), 'the result waits for that chapter to open, kept for this book', waitKey);
     if (waitKey) sessionStorage.removeItem(waitKey);
+    // One letter is not searched; typing waits for a pause and asks once.
+    window.reader.search();
+    sp = document.querySelector('.r-panel-search');
+    box = sp.querySelector('input');
+    msgs.length = 0;
+    box.value = 'k';
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    ok(!last('search') && /at least two letters/.test(sp.textContent), 'one letter asks for two', sp.querySelector('.r-search-status').textContent);
+    ['ke', 'kee', 'keep'].forEach(function (v) { box.value = v; box.dispatchEvent(new Event('input', { bubbles: true })); });
+    await wait(150);
+    ok(!last('search'), 'nothing is asked while typing');
+    await until(function () { return last('search'); }, 2000);
+    ok(msgs.filter(function (m) { return m.type === 'search'; }).length === 1 && last('search').query === 'keep', 'one question after the pause, with the last words', JSON.stringify(msgs.filter(function (m) { return m.type === 'search'; })));
+    await until(function () { return sp.querySelectorAll('.r-hit').length > 0; }, 3000);
+    // Results are buttons the keyboard reaches; Escape gives the focus back.
+    var firstHit = sp.querySelector('.r-hit');
+    ok(firstHit && firstHit.localName === 'button' && firstHit.type === 'button', 'results are buttons');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     box.value = 'zebra';
     window.reader.search();
     sp = document.querySelector('.r-panel-search');
@@ -289,12 +307,38 @@
     ok(/hyphenate=0/.test(last('settings').value), 'left-aligned text is not hyphenated');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, bubbles: true }));
     ok(/font_size=22/.test(last('settings').value), 'Ctrl+= is a step larger', last('settings').value);
+    // Reopened, the panel shows what the page now uses.
+    var relaxed = Array.prototype.filter.call(tp.querySelectorAll('.r-seg-btn'), function (b) { return b.textContent === 'Relaxed'; })[0];
+    relaxed.click();
+    await until(function () { return parseFloat(getComputedStyle(document.body).lineHeight) / parseFloat(getComputedStyle(document.body).fontSize) > 1.7; }, 3000);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    window.reader.typography();
+    tp = document.querySelector('.r-panel-type');
+    ok(pressed() === 'Sans,Relaxed,Normal,Left' && !tp.querySelector('.r-check input').checked, 'reopened, it shows the current settings', pressed());
+    // Every control has a name for screen readers.
+    var unnamed = Array.prototype.filter.call(tp.querySelectorAll('button, input'), function (b) {
+      return !(b.getAttribute('aria-label') || b.textContent.trim() || (b.closest('label') && b.closest('label').textContent.trim()));
+    });
+    ok(unnamed.length === 0, 'every control is named', unnamed.length);
+    ok(tp.querySelectorAll('[role="group"][aria-labelledby]').length === 5, 'each row of choices is a named group', tp.querySelectorAll('[role="group"]').length);
     tp.querySelector('.r-head .r-btn').click(); // Default
     await until(function () { return getComputedStyle(firstP).textIndent !== '0px' && parseFloat(getComputedStyle(document.body).fontSize) === 19; }, 3000);
     ok(last('settings').value === 'font_size=19;font=book;line_height=1.5;margin=24;justify=1;hyphenate=1;publisher=1', 'Default brings everything back', last('settings').value);
     ok(getComputedStyle(firstP).textIndent !== '0px', "and the book's styles with it");
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     ok(!document.querySelector('.r-panel-type'), 'Escape closes the text settings');
+    // At the smallest size, smaller does nothing (and says it can't).
+    await fetch('/__test/settings', { method: 'POST', body: 'font_size=9.5' });
+    window.reader.restyle();
+    await until(function () { return parseFloat(getComputedStyle(document.body).fontSize) === 9.5; }, 3000);
+    window.reader.typography();
+    tp = document.querySelector('.r-panel-type');
+    msgs.length = 0;
+    tp.querySelector('.r-smaller').click();
+    ok(!last('settings') && tp.querySelector('.r-smaller').getAttribute('aria-disabled') === 'true' && /50/.test(tp.querySelector('.r-size-value').textContent), 'at 50 % smaller does nothing', tp.querySelector('.r-size-value').textContent);
+    tp.querySelector('.r-head .r-btn').click(); // Default
+    await until(function () { return parseFloat(getComputedStyle(document.body).fontSize) === 19; }, 3000);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     window.reader.goTo(0);
 
     // Performance: turning 200 pages back and forth stays fast.
@@ -323,6 +367,21 @@
     var st2 = state();
     ok(/ch1\.xhtml$/.test(location.pathname) && st2.page === st2.pages - 1, 'turning back returns to chapter one\'s last page', location.pathname + ' ' + JSON.stringify(st2));
     ok(document.getElementById('hl') && !document.getElementById('top'), 'chapter one\'s text is back');
+
+    // Publisher styles off stay off when the next chapter comes in, and its own sheet too.
+    await fetch('/__test/settings', { method: 'POST', body: 'publisher=0' });
+    window.reader.restyle();
+    var p1 = function () { return document.querySelector('body p'); };
+    await until(function () { return getComputedStyle(p1()).textIndent === '0px'; }, 3000);
+    window.reader.goTo(0.9999);
+    await wait(400);
+    window.reader.next();
+    ok(/ch2\.xhtml$/.test(location.pathname), 'on to chapter two again', location.pathname);
+    ok(getComputedStyle(p1()).textIndent === '0px', "publisher styles stay off in the next chapter", getComputedStyle(p1()).textIndent);
+    await fetch('/__test/settings', { method: 'POST', body: 'publisher=1' });
+    window.reader.restyle();
+    await until(function () { return getComputedStyle(p1()).textIndent !== '0px'; }, 3000);
+    ok(getComputedStyle(p1()).textIndent !== '0px', "and come back on there");
   }
 
   function finish() {

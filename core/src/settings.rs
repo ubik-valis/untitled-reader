@@ -186,6 +186,62 @@ mod tests {
     }
 
     #[test]
+    fn every_key_and_its_limits() {
+        let s = Settings::parse(" font_size = 21.5 ; line_height=1.8;margin=48;max_line=80;theme=sepia;justify=true;hyphenate=0;font=serif;publisher=false");
+        assert_eq!((s.font_size, s.line_height, s.margin, s.max_line), (21.5, 1.8, 48.0, 80));
+        assert_eq!((s.theme, s.justify, s.hyphenate, s.font, s.publisher), (Theme::Sepia, true, false, Font::Serif, false));
+        let low = Settings::parse("font_size=1;line_height=0.1;margin=-5;max_line=3");
+        assert_eq!((low.font_size, low.line_height, low.margin, low.max_line), (8.0, 1.0, 0.0, 30));
+        let high = Settings::parse("font_size=1e9;line_height=99;margin=9999;max_line=99999");
+        assert_eq!((high.font_size, high.line_height, high.margin, high.max_line), (96.0, 3.0, 200.0, 200));
+        // Not numbers, or not finite: the default stays.
+        let d = Settings::default();
+        for bad in ["NaN", "inf", "-inf", "", "1,5", "0x10"] {
+            let s = Settings::parse(&format!("font_size={bad};line_height={bad};margin={bad}"));
+            assert_eq!((s.font_size, s.line_height, s.margin), (d.font_size, d.line_height, d.margin), "{bad}");
+        }
+        // The last value of a key wins (the apps add the theme after the page's settings).
+        assert_eq!(Settings::parse("theme=night;theme=nordic").theme, Theme::Nordic);
+        assert_eq!(Settings::parse("font_size=20;font_size=30").font_size, 30.0);
+    }
+
+    #[test]
+    fn what_each_app_sends_is_understood() {
+        // Mac/iPhone (a Double), Windows, Linux and Android before the panel was used.
+        for (sent, size) in [
+            ("font_size=19.0;justify=1;hyphenate=1;theme=paper", 19.0),
+            ("font_size=23;justify=1;hyphenate=1;theme=night", 23.0),
+        ] {
+            let s = Settings::parse(sent);
+            assert_eq!(s.font_size, size);
+            assert!(s.justify && s.hyphenate && s.publisher && s.font == Font::Book);
+        }
+        // The page's own string, as its panel sends it, comes back as the values it reads.
+        let s = Settings::parse("font_size=22;font=sans;line_height=1.3;margin=12;justify=0;hyphenate=0;publisher=0;theme=sepia");
+        let css = s.css();
+        for part in ["--r-font-size:22px", "--r-line-height:1.3", "--r-margin:12px", "--r-align:start", "--r-hyphens:manual",
+                     "--r-set-font:sans", "--r-set-publisher:0", "--r-set-justify:0"] {
+            assert!(css.contains(part), "{part} in {css}");
+        }
+    }
+
+    #[test]
+    fn nothing_sent_can_break_out_of_the_stylesheet() {
+        let evil = "font=sans}body{display:none;font_size=20</style><script>;theme=x;publisher=1;margin=1;max_line=40";
+        let css = Settings::parse(evil).css();
+        assert!(!css.contains("display:none") && !css.contains("</style") && !css.contains("<script"));
+        assert_eq!(css.matches('{').count(), css.matches('}').count());
+    }
+
+    #[test]
+    fn night_is_dark_for_the_browser_too() {
+        assert!(Settings::parse("theme=night").css().contains("color-scheme:dark"));
+        for t in ["paper", "sepia", "nordic", "unknown"] {
+            assert!(Settings::parse(&format!("theme={t}")).css().contains("color-scheme:light"), "{t}");
+        }
+    }
+
+    #[test]
     fn font_and_publisher_styles() {
         let d = Settings::default().css();
         assert!(d.contains("--r-set-font:book") && d.contains("--r-set-publisher:1") && !d.contains("font-family"));

@@ -417,11 +417,31 @@ mod tests {
     }
 
     #[test]
+    fn text_settings_are_kept_and_checked() {
+        let from_page = "font_size=22;font=sans;line_height=1.3;margin=12;justify=0;hyphenate=0;publisher=0";
+        let s = State { typography: from_page.into(), ..State::default() };
+        assert_eq!(State::parse(&s.serialize()).typography, from_page);
+        assert!(State::valid_typography(from_page));
+        for bad in ["", "theme=night", "font_size=20;theme=paper", "font=sans}body{x", "font=<script>", "font=säns", &"a".repeat(301)] {
+            assert!(!State::valid_typography(bad), "{bad}");
+            // A bad line in the file is ignored.
+            assert_eq!(State::parse(&format!("typography={bad}\n")).typography, "", "{bad}");
+        }
+        // Nothing saved: nothing written.
+        assert!(!State::default().serialize().contains("typography"));
+    }
+
+    #[test]
     fn settings_string_matches_core() {
         let s = State { font_size: 21, theme: Some(Theme::Sepia), typography: "font_size=22;font=sans;publisher=0".into(), ..State::default() };
         let parsed = reader_core::Settings::parse(&s.core_settings(Look::Night));
-        assert!(parsed.css().contains("--r-font-size:21px"));
+        // The page's text settings win over the old size; the theme stays the app's.
+        assert!(parsed.css().contains("--r-font-size:22px"));
+        assert!(parsed.css().contains("--r-set-font:sans") && parsed.css().contains("--r-set-publisher:0"));
         assert!(parsed.css().contains("#f4ecd8"));
+        // Before the panel is used: the old size.
+        let old = State { font_size: 21, ..State::default() };
+        assert!(reader_core::Settings::parse(&old.core_settings(Look::Night)).css().contains("--r-font-size:21px"));
         let nordic = reader_core::Settings::parse(&State::default().core_settings(Look::Nordic));
         assert_eq!(nordic.theme, Theme::Nordic);
     }

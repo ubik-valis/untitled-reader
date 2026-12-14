@@ -307,17 +307,16 @@ impl Book {
         let mut more = false;
         for (i, item) in self.meta.spine.iter().enumerate() {
             let room = crate::search::MAX_HITS - hits.len();
-            if room == 0 {
-                more = true;
-                break;
-            }
             let Ok(bytes) = self.archive.read(&item.href, MAX_FILE) else { continue };
             let (text, breaks) = crate::search::chapter_text_and_breaks(&String::from_utf8_lossy(&bytes));
+            // When the list is full, a later chapter is only read to learn whether there is more.
             let found = crate::search::find_with_breaks(&text, &breaks, &query, i, room + 1);
             if found.len() > room {
                 more = true;
+                hits.extend(found.into_iter().take(room));
+                break;
             }
-            hits.extend(found.into_iter().take(room));
+            hits.extend(found);
         }
         crate::search::json(&query, &hits, more, |s| self.chapter_title(s))
     }

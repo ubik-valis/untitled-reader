@@ -182,6 +182,10 @@ mod tests {
         let m = Message::parse(r#"{"type":"copy","text":"Notes\n\n> quote"}"#).unwrap();
         assert_eq!(m.text.as_deref(), Some("Notes\n\n> quote"));
         assert_eq!(Message::parse(r#"{"type":"panel","open":true}"#).unwrap().open, Some(true));
+        assert_eq!(
+            Message::parse(r#"{"type":"settings","value":"font_size=20;font=serif"}"#).unwrap().value.as_deref(),
+            Some("font_size=20;font=serif")
+        );
         assert_eq!(Message::parse(r#"{"type":"search","query":"don\u2019t \"go\""}"#).unwrap().query.as_deref(), Some("don’t \"go\""));
         assert_eq!(Message::parse(r#"{"type":"panel","open":false}"#).unwrap().open, Some(false));
         let m = Message::parse(r#"{"type":"annotations","op":"add","start":3,"end":9,"progression":0.1,"quote":"a \"b\"","note":""}"#).unwrap();

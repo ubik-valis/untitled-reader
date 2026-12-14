@@ -58,7 +58,7 @@ pub fn chapter_text_and_breaks(html: &str) -> (String, Vec<usize>) {
             let skip = ["script", "style"].iter().find(|t| {
                 lrest[1..].starts_with(*t) && lrest[1 + t.len()..].starts_with(|c: char| c == '>' || c == ' ' || c == '/' || c.is_ascii_whitespace())
             });
-            let close = rest.find('>').map(|e| e + 1).unwrap_or(rest.len());
+            let close = tag_end(rest);
             if let Some(t) = skip
                 && !rest[..close].ends_with("/>")
             {
@@ -92,13 +92,30 @@ pub fn chapter_text_and_breaks(html: &str) -> (String, Vec<usize>) {
     (out, breaks)
 }
 
+/// Where a tag that starts `s` ends (just after its `>`): a `>` inside a quoted attribute value
+/// (`alt="a > b"`, allowed in XHTML) doesn't end it.
+fn tag_end(s: &str) -> usize {
+    let mut quote: Option<u8> = None;
+    for (i, b) in s.bytes().enumerate() {
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'>') => return i + 1,
+            _ => {}
+        }
+    }
+    s.len()
+}
+
 fn entity(name: &str) -> Option<char> {
     if let Some(num) = name.strip_prefix('#') {
         let n = match num.strip_prefix(['x', 'X']) {
             Some(h) => u32::from_str_radix(h, 16).ok()?,
             None => num.parse().ok()?,
         };
-        return char::from_u32(n);
+        // As browsers do: NUL, surrogates and numbers past Unicode show as U+FFFD.
+        return Some(char::from_u32(n).filter(|&c| c != '\0').unwrap_or('\u{fffd}'));
     }
     Some(match name {
         "amp" => '&',
@@ -225,14 +242,20 @@ pub fn find_with_breaks(text: &str, byte_breaks: &[usize], query: &str, spine: u
                 before: {
                     let s = snippet(&units, &breaks, before_from, start);
                     let s = if before_from > 0 { s.split_once(' ').map(|x| x.1.to_string()).unwrap_or(s) } else { s };
-                    s.trim_start().to_string()
+                    let mut s = s.trim_start().to_string();
+                    // A paragraph ends right before the match: it still reads as two words.
+                    if breaks.contains(&start) && !s.is_empty() && !s.ends_with(' ') {
+                        s.push(' ');
+                    }
+                    s
                 },
                 quote: String::from_utf16_lossy(&units[start..end]),
                 after: {
                     let to = (end + CONTEXT).min(units.len());
                     let s = snippet(&units, &breaks, end, to);
                     let s = if to < units.len() { s.rsplit_once(' ').map(|x| x.0.to_string()).unwrap_or(s) } else { s };
-                    s.trim_end().to_string()
+                    let s = s.trim_end().to_string();
+                    if breaks.contains(&end) && !s.is_empty() && !s.starts_with(' ') { format!(" {s}") } else { s }
                 },
             });
             if hits.len() >= room {
@@ -324,6 +347,47 @@ mod tests {
         let inside = &find("the keeper said", "keep", 0, 1)[0];
         assert_eq!((inside.before.as_str(), inside.after.as_str()), ("the ", "er said"));
         assert_eq!(find("a a a a", "a", 0, 2).len(), 2);
+    }
+
+    #[test]
+    fn odd_markup_reads_as_the_page_shows_it() {
+        // An attribute holding ">" is still part of the tag.
+        assert_eq!(chapter_text("<body><p title=\"a > b\" data-x='c>d'>text</p></body>"), "text");
+        // Escaped markup is text; unknown or broken entities stay as written.
+        assert_eq!(chapter_text("<body><p>&lt;p&gt; &bogus; &amp &#0; &#x110000;</p></body>"), "<p> &bogus; &amp \u{fffd} \u{fffd}");
+        assert_eq!(chapter_text("<body><p>&#x41;&#66;&quot;&apos;</p></body>"), "AB\"'");
+        // CDATA is text; upper-case and self-closing tags are tags.
+        assert_eq!(chapter_text("<body><P>a<![CDATA[ <b>raw</b> ]]>b<BR/>c</P></body>"), "a <b>raw</b> bc");
+        // Text outside the body (the title) isn't on the page.
+        assert_eq!(chapter_text("<html><head><title>Title</title></head><body>Body</body></html>"), "Body");
+        // A chapter with no body tag at all still gives its text, and nothing breaks on junk.
+        for junk in ["", "<", "<<<>>>", "<body", "<!--", "<![CDATA[", "&", "&#", "<script>", "<p title=\"never closed"] {
+            let _ = chapter_text(junk);
+            let _ = chapter_text_and_breaks(junk);
+        }
+    }
+
+    #[test]
+    fn blocks_and_line_breaks_separate_snippet_words() {
+        let (text, breaks) = chapter_text_and_breaks("<body><ul><li>one</li><li>two</li></ul>three<br/>four</body>");
+        assert_eq!(text, "onetwothreefour");
+        let h = &find_with_breaks(&text, &breaks, "three", 0, 5)[0];
+        assert_eq!((h.before.as_str(), h.after.as_str()), ("one two ", " four"));
+    }
+
+    #[test]
+    fn overlapping_and_repeated_matches() {
+        // Like the browser's find: matches don't overlap.
+        assert_eq!(find("aaaa", "aa", 0, 10).len(), 2);
+        assert_eq!(find("abcabc", "abc", 0, 10).iter().map(|h| h.start).collect::<Vec<_>>(), [0, 3]);
+        // The fold of one character into several never shifts the places.
+        let text = "ﬁne ﬁne";
+        for h in find(text, "fine", 0, 10) {
+            let u: Vec<u16> = text.encode_utf16().collect();
+            assert!(String::from_utf16_lossy(&u[h.start..h.end]).contains('ﬁ') || h.quote == "fine");
+        }
+        // Room 0 finds nothing.
+        assert!(find("abc", "a", 0, 0).is_empty());
     }
 
     #[test]

@@ -68,7 +68,8 @@ pub fn check_with(key: &VerifyingKey, text: &[u8], sig_hex: &str, current: &str,
         return Check::Invalid("The update list can't be read.".into());
     };
     let mut lines = text.lines();
-    let Some(version) = lines.next().and_then(|l| l.strip_prefix("version ")).map(str::trim) else {
+    // "v0.4.0" and "0.4.0" are the same version; addresses use "v" + the plain number.
+    let Some(version) = lines.next().and_then(|l| l.strip_prefix("version ")).map(|v| v.trim().trim_start_matches('v')) else {
         return Check::Invalid("The update list has no version.".into());
     };
     let (Some(new), Some(now)) = (parse_version(version), parse_version(current)) else {
@@ -176,6 +177,63 @@ mod tests {
         std::fs::write(&path, b"hello").unwrap();
         assert!(file_matches(&path, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"));
         assert!(!file_matches(&path, SUM));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn checksum_lists_as_tools_write_them() {
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let k = sk.verifying_key();
+        let f = "UntitledReader-linux-x86_64.tar.gz";
+        // sha256sum's binary marker, upper-case hex, Windows line ends, other files first.
+        let upper = SUM.to_ascii_uppercase();
+        let text = format!("version 0.3.1\r\n{SUM}  UntitledReader-macOS-universal.zip\r\n{upper} *{f}\r\n");
+        let got = check_with(&k, text.as_bytes(), &format!("{}\n", signed(&sk, &text)), "0.3.0", f);
+        assert_eq!(got, Check::Available { version: "0.3.1".into(), url: format!("{RELEASES}/download/v0.3.1/{f}"), sha256: SUM.into() });
+        // A file name that only starts like ours, or a short checksum, is not ours.
+        let text = format!("version 0.3.1\n{SUM}  {f}.old\n3f2a  {f}\n");
+        assert_eq!(check_with(&k, text.as_bytes(), &signed(&sk, &text), "0.3.0", f), Check::Current);
+    }
+
+    #[test]
+    fn a_leading_v_in_the_list_still_gives_the_right_address() {
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let f = "UntitledReader-macOS-universal.zip";
+        let text = format!("version v0.4.0\n{SUM}  {f}\n");
+        match check_with(&sk.verifying_key(), text.as_bytes(), &signed(&sk, &text), "0.3.9", f) {
+            Check::Available { version, url, .. } => {
+                assert_eq!(version, "0.4.0");
+                assert_eq!(url, format!("{RELEASES}/download/v0.4.0/{f}"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn signed_but_unreadable_lists_are_refused() {
+        let sk = SigningKey::from_bytes(&[7u8; 32]);
+        let k = sk.verifying_key();
+        let f = "x";
+        for text in [&b"\xff\xfe not text"[..], b"", b"no version line\n", b"version 1.2\n", b"version 1.2.3-beta\n", b"version one.two.three\n"] {
+            let sig: String = sk.sign(text).to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            assert!(matches!(check_with(&k, text, &sig, "0.1.0", f), Check::Invalid(_)), "{:?}", String::from_utf8_lossy(text));
+        }
+        // An unreadable version of our own is refused too (never "newer than nothing").
+        let text = b"version 1.0.0\n";
+        let sig: String = sk.sign(text).to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(matches!(check_with(&k, text, &sig, "dev", f), Check::Invalid(_)));
+    }
+
+    #[test]
+    fn a_missing_or_changed_download_never_matches() {
+        let dir = std::env::temp_dir();
+        assert!(!file_matches(&dir.join(format!("not-there-{}", std::process::id())), SUM));
+        let path = dir.join(format!("update-test-b-{}", std::process::id()));
+        std::fs::write(&path, b"hello!").unwrap();
+        assert!(!file_matches(&path, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"));
+        assert!(!file_matches(&path, ""));
+        // A directory is not a download.
+        assert!(!file_matches(&dir, SUM));
         let _ = std::fs::remove_file(&path);
     }
 

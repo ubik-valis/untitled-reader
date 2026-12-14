@@ -40,6 +40,50 @@ public class CoreBookTests
     }
 
     [Fact]
+    public void TextSettingsFromThePageAreCheckedAndKept()
+    {
+        // The page's string as its "Aa" panel sends it.
+        const string fromPage = "font_size=22;font=sans;line_height=1.3;margin=12;justify=0;hyphenate=0;publisher=0";
+        Assert.True(ReadingSettings.IsTypography(fromPage));
+        foreach (var bad in new[] { "", "theme=night", "font_size=20;theme=paper", "font=sans}body{x", "font=<script>", "font=s\u00e4ns", new string('a', 301) })
+            Assert.False(ReadingSettings.IsTypography(bad), bad);
+        // Before the panel is used, the old size; after, the page's string; the theme always ours.
+        Assert.Equal("font_size=21;justify=1;hyphenate=1;theme=sepia", new ReadingSettings(21, Theme.Sepia).CoreString);
+        Assert.Equal(fromPage + ";theme=night", new ReadingSettings(21, Theme.Night, fromPage).CoreString);
+
+        using var book = CoreBook.Open(Sample);
+        book.Apply(new ReadingSettings(21, Theme.Paper, fromPage));
+        var css = Encoding.UTF8.GetString(book.Resource("/__reader/settings.css")!.Value.Bytes);
+        Assert.Contains("--r-font-size:22px", css);
+        Assert.Contains("--r-set-font:sans", css);
+        Assert.Contains("--r-set-publisher:0", css);
+    }
+
+    [Fact]
+    public void SettingsSavedByAnOlderVersionStillLoad()
+    {
+        var old = System.Text.Json.JsonSerializer.Deserialize<ReadingSettings>("{\"FontSize\":23,\"Theme\":2}")!;
+        Assert.Equal(23, old.FontSize);
+        Assert.Equal(Theme.Night, old.Theme);
+        Assert.Equal("", old.Typography);
+    }
+
+    [Fact]
+    public void SearchesTheWholeBook()
+    {
+        using var book = CoreBook.Open(Sample);
+        var json = book.SearchJson("Chapter");
+        Assert.NotNull(json);
+        using var doc = System.Text.Json.JsonDocument.Parse(json!);
+        Assert.Equal("Chapter", doc.RootElement.GetProperty("query").GetString());
+        var hits = doc.RootElement.GetProperty("hits");
+        Assert.True(hits.GetArrayLength() >= 40);
+        Assert.Equal(0, hits[0].GetProperty("spine").GetInt32());
+        using var none = System.Text.Json.JsonDocument.Parse(book.SearchJson("zzqqxx words not there")!);
+        Assert.Equal(0, none.RootElement.GetProperty("hits").GetArrayLength());
+    }
+
+    [Fact]
     public void ProgressionGrowsThroughTheBook()
     {
         using var book = CoreBook.Open(Sample);

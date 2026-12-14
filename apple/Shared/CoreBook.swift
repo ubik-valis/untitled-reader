@@ -209,7 +209,7 @@ struct ReadingSettings: Equatable, Codable, Sendable {
 
     /// Takes what the page sent, if it is the plain `key=value;…` form (the theme stays ours).
     mutating func setTypography(_ value: String) {
-        guard value.count <= 300,
+        guard !value.isEmpty, value.count <= 300,
               value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_=;.".contains($0)) }),
               !value.contains("theme=") else { return }
         typography = value
