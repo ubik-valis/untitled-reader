@@ -38,6 +38,11 @@ char *rc_book_metadata_json(const RcBook *book);
 /* The response to a web view request for the URL path `path`. */
 RcBytes rc_book_resource(const RcBook *book, const char *path);
 
+/* Make an EPUB from a text document: line 1 title, line 2 author, then one paragraph per
+ * line; a line starting with U+001E starts a chapter (its title follows). `id` names the
+ * source. Free with rc_bytes_free; empty means failed (rc_last_error). */
+RcBytes rc_epub_from_text(const char *doc, const char *id);
+
 /* "font_size=19;line_height=1.5;margin=24;max_line=70;theme=paper|sepia|night;justify=1;hyphenate=1" */
 void rc_book_set_settings(const RcBook *book, const char *settings);
 

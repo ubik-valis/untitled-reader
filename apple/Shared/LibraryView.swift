@@ -36,8 +36,23 @@ final class Library {
         func hash(into h: inout Hasher) { h.combine(url) }
     }
 
+    /// The part of `Meta` kept on disk between launches.
+    struct StoredMeta: Codable, Sendable {
+        let title: String
+        let author: String
+        let identifier: String
+        let sizes: [UInt64]
+        /// Chapter titles by spine index (as text: JSON keys).
+        let chapters: [String: String]
+        func meta(cover: CGImage?) -> Meta {
+            var c: [Int: String] = [:]
+            for (k, v) in chapters { if let i = Int(k) { c[i] = v } }
+            return Meta(title: title, author: author, identifier: identifier, cover: cover, sizes: sizes, chapters: c)
+        }
+    }
+
     /// What is read from a book once (by file name, size and date).
-    private struct Meta {
+    struct Meta {
         let title: String
         let author: String
         let identifier: String
@@ -49,6 +64,9 @@ final class Library {
 
     private(set) var books: [Entry] = []
     private var metas: [String: Meta] = [:]
+    /// What earlier launches read from each book, so the library shows at once.
+    private var stored: [String: StoredMeta] = Library.loadStored()
+    private var reading = false
     var error: String?
 
     static let folder: URL = {
@@ -58,13 +76,29 @@ final class Library {
         return dir
     }()
 
+    /// Book details and cover thumbnails, kept between launches (safe to delete: read again).
+    nonisolated static let cacheFolder: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Library", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir.appendingPathComponent("covers"), withIntermediateDirectories: true)
+        return dir
+    }()
+
     init() { reload() }
 
-    /// Most recently read first, then by title.
+    /// Most recently read first, then by title. Never opens a book on the main thread: books
+    /// not read before show with their file name and fill in as the background reads them.
     func reload() {
+        let files = bookFiles()
+        books = Library.sorted(files.map { entry(for: $0, meta: knownMeta(for: $0)) })
+        let missing = files.filter { metas[Library.key(of: $0)] == nil }
+        if !missing.isEmpty { readInBackground(missing) }
+    }
+
+    private func bookFiles() -> [URL] {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: Library.folder, includingPropertiesForKeys: keys)) ?? []
-        books = Library.sorted(files.filter { $0.pathExtension.lowercased() == "epub" }.map(entry(for:)))
+        return files.filter { $0.pathExtension.lowercased() == "epub" }
     }
 
     static func sorted(_ entries: [Entry]) -> [Entry] {
@@ -78,8 +112,14 @@ final class Library {
         }
     }
 
-    private func entry(for url: URL) -> Entry {
-        let meta = self.meta(of: url)
+    private func knownMeta(for url: URL) -> Meta {
+        let key = Library.key(of: url)
+        if let m = metas[key] { return m }
+        if let s = stored[key] { return s.meta(cover: nil) }
+        return Meta(title: url.deletingPathExtension().lastPathComponent, author: "", identifier: "", cover: nil, sizes: [], chapters: [:])
+    }
+
+    private func entry(for url: URL, meta: Meta) -> Entry {
         let id = url.lastPathComponent
         // The synced position is the newest from any device, this one included.
         let key = CoreSync.bookKey(identifier: meta.identifier, fileName: id)
@@ -87,7 +127,7 @@ final class Library {
             ?? Positions.position(for: id).map { (spine: $0.spine, progression: $0.progression) }
         var progress: Double?
         var chapter: String?
-        if let position {
+        if let position, !meta.sizes.isEmpty {
             progress = Library.totalProgression(sizes: meta.sizes, spine: position.spine, progression: position.progression)
             chapter = meta.chapters[position.spine]
         }
@@ -95,37 +135,103 @@ final class Library {
                      progress: progress, chapter: chapter, lastRead: Positions.lastRead(for: id))
     }
 
-    private func meta(of url: URL) -> Meta {
+    /// Reads covers and details off the main thread, 20 books at a time, then shows them.
+    private func readInBackground(_ urls: [URL]) {
+        guard !reading else { return }
+        reading = true
+        let known = stored
+        Task.detached(priority: .userInitiated) {
+            var batch: [(String, StoredMeta, CGImage?)] = []
+            for (i, url) in urls.enumerated() {
+                let key = Library.key(of: url)
+                if let s = known[key] {
+                    batch.append((key, s, Library.cachedCover(key: key)))
+                } else {
+                    let (s, cover) = Library.read(url)
+                    if let cover { Library.saveCover(cover, key: key) }
+                    batch.append((key, s, cover))
+                }
+                if batch.count == 20 || i == urls.count - 1 {
+                    let done = batch
+                    batch = []
+                    await MainActor.run { self.take(done) }
+                }
+            }
+            await MainActor.run {
+                self.reading = false
+                Library.saveStored(self.stored)
+                // Books added while this ran.
+                if self.bookFiles().contains(where: { self.metas[Library.key(of: $0)] == nil }) { self.reload() }
+            }
+        }
+    }
+
+    private func take(_ done: [(String, StoredMeta, CGImage?)]) {
+        for (key, s, cover) in done {
+            stored[key] = s
+            metas[key] = s.meta(cover: cover)
+        }
+        books = Library.sorted(bookFiles().map { entry(for: $0, meta: knownMeta(for: $0)) })
+    }
+
+    nonisolated static func key(of url: URL) -> String {
         let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        let key = "\(url.lastPathComponent)|\(v?.fileSize ?? 0)|\(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
-        if let known = metas[key] { return known }
+        return "\(url.lastPathComponent)|\(v?.fileSize ?? 0)|\(Int(v?.contentModificationDate?.timeIntervalSince1970 ?? 0))"
+    }
+
+    /// Opens the book once for its details and cover (background thread).
+    nonisolated static func read(_ url: URL) -> (StoredMeta, CGImage?) {
         let fileTitle = url.deletingPathExtension().lastPathComponent
         guard let book = try? CoreBook(path: url.path) else {
-            let m = Meta(title: fileTitle, author: "", identifier: "", cover: nil, sizes: [], chapters: [:])
-            metas[key] = m
-            return m
+            return (StoredMeta(title: fileTitle, author: "", identifier: "", sizes: [], chapters: [:]), nil)
         }
         let own = book.info.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        var chapters: [Int: String] = [:]
+        var chapters: [String: String] = [:]
         func walk(_ entries: [BookInfo.TocEntry]) {
             for e in entries {
-                if let i = book.spineIndex(of: e.href), chapters[i] == nil, !e.title.isEmpty { chapters[i] = e.title }
+                if let i = book.spineIndex(of: e.href), chapters[String(i)] == nil, !e.title.isEmpty { chapters[String(i)] = e.title }
                 walk(e.children)
             }
         }
         walk(book.info.toc)
-        let m = Meta(title: own.isEmpty ? fileTitle : own,
-                     author: book.info.authors.joined(separator: ", "),
-                     identifier: book.info.identifier,
-                     cover: book.info.cover.flatMap { Library.coverImage(book: book, path: $0) },
-                     sizes: book.info.spine.map(\.size),
-                     chapters: chapters)
-        metas[key] = m
-        return m
+        let s = StoredMeta(title: own.isEmpty ? fileTitle : own,
+                           author: book.info.authors.joined(separator: ", "),
+                           identifier: book.info.identifier,
+                           sizes: book.info.spine.map(\.size),
+                           chapters: chapters)
+        return (s, book.info.cover.flatMap { Library.coverImage(book: book, path: $0) })
+    }
+
+    nonisolated private static func coverFile(_ key: String) -> URL {
+        var h: UInt64 = 0xcbf29ce484222325 // FNV-1a: a stable short file name for the key
+        for b in key.utf8 { h = (h ^ UInt64(b)) &* 0x100000001b3 }
+        return cacheFolder.appendingPathComponent("covers/\(String(h, radix: 16)).png")
+    }
+
+    nonisolated static func cachedCover(key: String) -> CGImage? {
+        guard let src = CGImageSourceCreateWithURL(coverFile(key) as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
+    }
+
+    nonisolated static func saveCover(_ image: CGImage, key: String) {
+        guard let dest = CGImageDestinationCreateWithURL(coverFile(key) as CFURL, UTType.png.identifier as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, nil)
+        CGImageDestinationFinalize(dest)
+    }
+
+    nonisolated private static var storedFile: URL { cacheFolder.appendingPathComponent("books.json") }
+
+    nonisolated private static func loadStored() -> [String: StoredMeta] {
+        guard let data = try? Data(contentsOf: storedFile) else { return [:] }
+        return (try? JSONDecoder().decode([String: StoredMeta].self, from: data)) ?? [:]
+    }
+
+    nonisolated private static func saveStored(_ s: [String: StoredMeta]) {
+        if let data = try? JSONEncoder().encode(s) { try? data.write(to: storedFile, options: .atomic) }
     }
 
     /// The cover from the book's own bytes, scaled down for the shelf.
-    private static func coverImage(book: CoreBook, path: String) -> CGImage? {
+    nonisolated private static func coverImage(book: CoreBook, path: String) -> CGImage? {
         guard let data = book.resource(path: "/" + path)?.data,
               let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         let options: [CFString: Any] = [
@@ -146,29 +252,105 @@ final class Library {
         return min(1, max(0, (Double(before) + min(1, max(0, progression)) * Double(s[spine])) / Double(all)))
     }
 
-    /// Copy a picked file in. The copy is made next to its destination and moved into place, so
-    /// a cut-off copy never looks like a book.
-    func add(_ source: URL) {
-        let scoped = source.startAccessingSecurityScopedResource()
-        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
-        let dest = Library.folder.appendingPathComponent(source.lastPathComponent)
-        let temp = Library.folder.appendingPathComponent(".incoming-" + UUID().uuidString)
-        do {
-            try FileManager.default.copyItem(at: source, to: temp)
-            if FileManager.default.fileExists(atPath: dest.path) {
-                _ = try FileManager.default.replaceItemAt(dest, withItemAt: temp)
-            } else {
-                try FileManager.default.moveItem(at: temp, to: dest)
+    /// "Adding 12 of 303…" while an import runs (nil when none does).
+    private(set) var progress: String?
+    /// What the last import did ("Added 12 books. 3 were already here.").
+    var summary: String?
+    /// PDFs waiting for the person to say whether to convert them.
+    var pendingPDFs: [URL] = []
+    private var pendingScopes: [URL] = []
+
+    /// Add picked files and folders. Books are copied in the background; PDFs wait for the
+    /// person's answer (`convertPending`), unless `convert` says already.
+    func add(_ picked: [URL], convert: Bool? = nil) {
+        let scopes = picked.filter { $0.startAccessingSecurityScopedResource() }
+        progress = "Looking for books…"
+        Task.detached(priority: .userInitiated) {
+            let found = Importer.find(picked)
+            await MainActor.run {
+                if !found.pdfs.isEmpty && convert == nil {
+                    self.pendingPDFs = found.pdfs
+                    self.pendingScopes = scopes
+                    self.copy(found.books, pdfs: [], unsupported: found.unsupported, scopes: [])
+                } else {
+                    self.copy(found.books, pdfs: convert == true ? found.pdfs : [], unsupported: found.unsupported, scopes: scopes)
+                }
             }
-        } catch {
-            try? FileManager.default.removeItem(at: temp)
-            self.error = error.localizedDescription
         }
-        reload()
     }
 
+    /// The person's answer about the PDFs found in an import.
+    func convertPending(_ yes: Bool) {
+        let pdfs = pendingPDFs, scopes = pendingScopes
+        pendingPDFs = []
+        pendingScopes = []
+        if yes { copy([], pdfs: pdfs, unsupported: 0, scopes: scopes) }
+        else { scopes.forEach { $0.stopAccessingSecurityScopedResource() } }
+    }
+
+    private func copy(_ books: [URL], pdfs: [URL], unsupported: Int, scopes: [URL]) {
+        let total = books.count + pdfs.count
+        guard total > 0 else {
+            scopes.forEach { $0.stopAccessingSecurityScopedResource() }
+            if pendingPDFs.isEmpty {
+                progress = nil
+                summary = unsupported > 0
+                    ? "No EPUB books found. \(unsupported) file\(unsupported == 1 ? " is" : "s are") in a format this app can't open yet (MOBI, AZW3, CBZ, FB2)."
+                    : "No books found there."
+            } else {
+                progress = nil
+            }
+            return
+        }
+        progress = "Adding 0 of \(total)…"
+        let folder = Library.folder
+        Task.detached(priority: .userInitiated) {
+            var added = 0, had = 0, converted = 0
+            var failed: [String] = []
+            for (i, url) in books.enumerated() {
+                if Importer.alreadyHave(url, in: folder) { had += 1 }
+                else {
+                    do { try Importer.copyIn(url, to: folder); added += 1 }
+                    catch { failed.append(url.lastPathComponent) }
+                }
+                if i % 5 == 4 || i == books.count - 1 {
+                    let n = i + 1
+                    await MainActor.run { self.progress = "Adding \(n) of \(total)…"; if added > 0 { self.reload() } }
+                }
+            }
+            for (i, url) in pdfs.enumerated() {
+                await MainActor.run { self.progress = "Converting \(url.deletingPathExtension().lastPathComponent) (\(books.count + i + 1) of \(total))…" }
+                do {
+                    let (data, name) = try PDFConverter.convert(url)
+                    let dest = folder.appendingPathComponent(name)
+                    if let old = try? Data(contentsOf: dest), old == data { had += 1; continue }
+                    try data.write(to: Importer.freeName(name, in: folder), options: .atomic)
+                    converted += 1
+                } catch {
+                    failed.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                }
+            }
+            scopes.forEach { $0.stopAccessingSecurityScopedResource() }
+            var parts: [String] = []
+            if added > 0 { parts.append("Added \(added) book\(added == 1 ? "" : "s").") }
+            if converted > 0 { parts.append("Converted \(converted) PDF\(converted == 1 ? "" : "s") to EPUB.") }
+            if had > 0 { parts.append("\(had) \(had == 1 ? "was" : "were") already in your library.") }
+            if unsupported > 0 { parts.append("\(unsupported) file\(unsupported == 1 ? " is" : "s are") in a format this app can't open yet.") }
+            if !failed.isEmpty { parts.append("Couldn't add: " + failed.prefix(5).joined(separator: "; ") + (failed.count > 5 ? " and \(failed.count - 5) more." : ".")) }
+            let text = parts.isEmpty ? "Nothing new to add." : parts.joined(separator: " ")
+            await MainActor.run {
+                self.progress = nil
+                self.reload()
+                // A short import that just worked needs no message; the books are there.
+                if !(failed.isEmpty && had == 0 && unsupported == 0 && total <= 3) { self.summary = text }
+            }
+        }
+    }
+
+    static let importTypes: [UTType] = [UTType(filenameExtension: "epub") ?? .data, .pdf, .folder]
+
     func addSample() {
-        if let url = Bundle.main.url(forResource: "long-sample", withExtension: "epub") { add(url) }
+        if let url = Bundle.main.url(forResource: "long-sample", withExtension: "epub") { add([url]) }
     }
 }
 
@@ -214,6 +396,7 @@ enum Shelf: String, CaseIterable, Identifiable, Hashable {
 struct LibraryView: View {
     @State private var library = Library()
     @State private var importing = false
+    @State private var convertingPDF = false
     @State private var open: ReaderModel?
     @State private var showsSync = false
     @State private var showsAppearance = false
@@ -227,9 +410,41 @@ struct LibraryView: View {
 
     var body: some View {
         layout
-            .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "epub") ?? .data],
+            .fileImporter(isPresented: $importing, allowedContentTypes: Library.importTypes,
                           allowsMultipleSelection: true) { result in
-                if case .success(let urls) = result { urls.forEach(library.add) }
+                if case .success(let urls) = result { library.add(urls) }
+            }
+            .fileImporter(isPresented: $convertingPDF, allowedContentTypes: [.pdf],
+                          allowsMultipleSelection: true) { result in
+                if case .success(let urls) = result { library.add(urls, convert: true) }
+            }
+            .confirmationDialog(pdfQuestion, isPresented: Binding(get: { !library.pendingPDFs.isEmpty },
+                                                                  set: { if !$0 { library.convertPending(false) } }),
+                                titleVisibility: .visible) {
+                Button("Convert to EPUB") { library.convertPending(true) }
+                Button("Don't Convert", role: .cancel) { library.convertPending(false) }
+            } message: {
+                Text("This app reads EPUB books. Converting makes the PDF's text reflow to fit your screen and settings. Pictures, tables and the exact page layout are not kept. Your PDF stays as it is.")
+            }
+            .alert(booksFolderQuestion, isPresented: Binding(get: { SyncManager.shared.booksFolder != nil && library.progress == nil },
+                                                             set: { if !$0 { SyncManager.shared.booksFolder = nil } })) {
+                Button("Add Books") {
+                    if let f = SyncManager.shared.booksFolder { library.add([f.url]) }
+                    SyncManager.shared.booksFolder = nil
+                }
+                Button("Not Now", role: .cancel) { SyncManager.shared.booksFolder = nil }
+            } message: {
+                Text("Books already on this device are skipped. Books still in the cloud are downloaded.")
+            }
+            .alert("Books Added", isPresented: Binding(get: { library.summary != nil },
+                                                       set: { if !$0 { library.summary = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(library.summary ?? "")
+            }
+            .dropDestination(for: URL.self) { urls, _ in
+                library.add(urls)
+                return !urls.isEmpty
             }
             .onChange(of: open) { old, new in
                 if old != nil, new == nil {  // a book was closed
@@ -399,6 +614,13 @@ struct LibraryView: View {
                     .pickerStyle(.segmented)
                     .controlSize(.large)
                 }
+                if let progress = library.progress {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text(progress).font(.subheadline).foregroundStyle(look.secondaryColor)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
                 searchField
                 if library.books.isEmpty {
                     empty
@@ -436,9 +658,20 @@ struct LibraryView: View {
         }
     }
 
+    private var booksFolderQuestion: String {
+        guard let f = SyncManager.shared.booksFolder else { return "" }
+        return "Add the \(f.count) book\(f.count == 1 ? "" : "s") in “\(f.url.lastPathComponent)” to this device?"
+    }
+
+    private var pdfQuestion: String {
+        let n = library.pendingPDFs.count
+        return n == 1 ? "Convert this PDF to EPUB?" : "Convert \(n) PDFs to EPUB?"
+    }
+
     private var addMenu: some View {
         Menu {
-            Button("Import EPUB…", systemImage: "square.and.arrow.down") { importing = true }
+            Button("Add Books or a Folder…", systemImage: "square.and.arrow.down") { importing = true }
+            Button("Convert PDF to EPUB…", systemImage: "doc.richtext") { convertingPDF = true }
             Button("Add Sample Book", systemImage: "book") { library.addSample() }
         } label: {
             Label("Add Books", systemImage: "plus")
@@ -451,7 +684,7 @@ struct LibraryView: View {
         .buttonBorderShape(.roundedRectangle(radius: 9))
         .controlSize(.large)
         .fixedSize()
-        .accessibilityHint("Imports an EPUB. More choices in the menu.")
+        .accessibilityHint("Adds books or a whole folder of books. More choices in the menu.")
     }
 
     private var searchField: some View {

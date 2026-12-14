@@ -44,6 +44,8 @@ final class SyncManager {
     private(set) var running = false
     private(set) var status = "Not synced yet"
     var libraryChanged = false
+    /// A sync folder that also holds books, and how many: the library offers to add them.
+    var booksFolder: (url: URL, count: Int)?
     /// Set when another device changed the theme; the open book follows it.
     private(set) var syncedTheme: ReadingSettings.Theme?
 
@@ -134,7 +136,10 @@ final class SyncManager {
         Task.detached(priority: .userInitiated) {
             let (check, folder, bookmark) = SyncManager.testFolder(url, makeReaderFolder: makeReaderFolder,
                                                                    options: options, core: core)
+            let books = SyncManager.countBooks(url)
             await MainActor.run {
+                // The picked folder holds books: offer to add them to this device too.
+                if check.ok, books > 0 { self.booksFolder = (url, books) }
                 self.checking = false
                 guard check.ok, let folder, let bookmark else {
                     self.setupProblem = check.message ?? "This folder can't be used for sync."
@@ -224,6 +229,27 @@ final class SyncManager {
     nonisolated private static func isSyncFolder(_ url: URL) -> Bool {
         var dir: ObjCBool = false
         return FileManager.default.fileExists(atPath: url.appendingPathComponent("devices").path, isDirectory: &dir) && dir.boolValue
+    }
+
+    /// The sync folder's name inside a books folder picked before sync made its own: an existing
+    /// sync folder there, else a new "Reader" folder. Nil when the folder needs none.
+    nonisolated static func ownFolder(in picked: URL) -> String? {
+        let scoped = picked.startAccessingSecurityScopedResource()
+        defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
+        guard holdsBooks(picked), !isSyncFolder(picked) else { return nil }
+        let children = (try? FileManager.default.contentsOfDirectory(at: picked, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        if let existing = children.first(where: isSyncFolder) { return existing.lastPathComponent }
+        let made = picked.appendingPathComponent("Reader", isDirectory: true)
+        guard (try? FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)) != nil else { return nil }
+        return "Reader"
+    }
+
+    /// How many EPUB and PDF books are in a folder and its folders (cloud-only ones counted).
+    nonisolated static func countBooks(_ url: URL) -> Int {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let found = Importer.find([url])
+        return found.books.count + found.pdfs.count
     }
 
     /// Book files directly in a folder: such a folder is someone's library, not a sync folder.
@@ -394,18 +420,29 @@ final class SyncManager {
         case .off:
             return
         case .folder:
-            guard let (picked, folder) = resolvePlace() else {
+            guard var (picked, folder) = resolvePlace() else {
                 status = "Choose a folder to sync with."
                 return
             }
+            // Set up before sync made its own folder (the books folder itself was picked):
+            // move sync into its own folder there, and offer the books to the library.
+            if folder == picked, let sub = SyncManager.ownFolder(in: picked) {
+                defaults.set(sub, forKey: Self.subfolderKey)
+                folder = picked.appendingPathComponent(sub, isDirectory: true)
+                folderName = sub
+                folderPath = folder.standardizedFileURL.path
+                let n = SyncManager.countBooks(picked)
+                if n > 0 { booksFolder = (picked, n) }
+            }
+            let (scope, target) = (picked, folder)
             job = {
-                let scoped = picked.startAccessingSecurityScopedResource()
-                defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
+                let scoped = scope.startAccessingSecurityScopedResource()
+                defer { if scoped { scope.stopAccessingSecurityScopedResource() } }
                 // Set up before sync made its own folder: never write into someone's books.
-                if SyncManager.holdsBooks(folder) {
+                if SyncManager.holdsBooks(target) {
                     return .failure("This folder holds your books. Choose it again, or iCloud Drive, and sync makes its own folder there.")
                 }
-                return core.runFolder(folder.path)
+                return core.runFolder(target.path)
             }
         case .webdav:
             let (url, user) = (webDAVURL, webDAVUser)

@@ -142,6 +142,32 @@ pub unsafe extern "C" fn rc_book_resource(book: *const Book, path: *const c_char
     })
 }
 
+/// Make an EPUB from a text document (see `crate::make_epub`): used to convert a PDF's text.
+/// `id` names the source (a hash of the PDF). An empty buffer means it failed; see
+/// `rc_last_error`.
+///
+/// # Safety
+/// `doc` and `id` must be valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_epub_from_text(doc: *const c_char, id: *const c_char) -> RcBytes {
+    guard(RcBytes::empty(), || {
+        let doc = unsafe { str_in(doc) }.unwrap_or("");
+        let id = unsafe { str_in(id) }.unwrap_or("");
+        match crate::make_epub::from_text(doc, id) {
+            Ok(bytes) => {
+                let mut boxed = bytes.into_boxed_slice();
+                let out = RcBytes { data: boxed.as_mut_ptr(), len: boxed.len(), mime: string_out("application/epub+zip".into()) };
+                std::mem::forget(boxed);
+                out
+            }
+            Err(e) => {
+                set_error(e);
+                RcBytes::empty()
+            }
+        }
+    })
+}
+
 /// Change how pages look; `settings` is `key=value;…` (font_size, line_height, margin,
 /// max_line, theme=paper|sepia|night, justify=0|1, hyphenate=0|1).
 ///
