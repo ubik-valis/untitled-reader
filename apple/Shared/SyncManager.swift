@@ -204,7 +204,7 @@ final class SyncManager {
         // "Untitled Reader Sync" in it) uses that; anything else that isn't empty gets a
         // "Reader" folder inside.
         let children = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-        if !isSyncFolder(url), let existing = children.first(where: isSyncFolder) {
+        if !isSyncFolder(url), let existing = syncChild(children) {
             folder = existing
         } else if !isSyncFolder(url) && (makeReaderFolder || !children.isEmpty) {
             folder = url.appendingPathComponent("Reader", isDirectory: true)
@@ -225,6 +225,13 @@ final class SyncManager {
         }
     }
 
+    /// The sync folder among a folder's children. "Reader" (the name every app uses at the top
+    /// of a cloud drive) wins when there are several, so all devices meet in the same one.
+    nonisolated private static func syncChild(_ children: [URL]) -> URL? {
+        let found = children.filter(isSyncFolder).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        return found.first { $0.lastPathComponent == "Reader" } ?? found.first
+    }
+
     /// A sync folder has the core's "devices" folder in it.
     nonisolated private static func isSyncFolder(_ url: URL) -> Bool {
         var dir: ObjCBool = false
@@ -238,7 +245,7 @@ final class SyncManager {
         defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
         guard holdsBooks(picked), !isSyncFolder(picked) else { return nil }
         let children = (try? FileManager.default.contentsOfDirectory(at: picked, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-        if let existing = children.first(where: isSyncFolder) { return existing.lastPathComponent }
+        if let existing = syncChild(children) { return existing.lastPathComponent }
         let made = picked.appendingPathComponent("Reader", isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: made, withIntermediateDirectories: true)) != nil else { return nil }
         return "Reader"

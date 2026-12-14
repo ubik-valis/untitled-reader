@@ -208,8 +208,13 @@ internal sealed class SyncManager : IDisposable
         try
         {
             if (IsSyncFolder(picked)) return picked;
-            foreach (var child in Directory.EnumerateDirectories(picked))
-                if (IsSyncFolder(child) && !Path.GetFileName(child).StartsWith('.')) return child;
+            // "Reader" (the name every app uses at the top of a cloud drive) wins when there are
+            // several, so all devices meet in the same one.
+            var found = Directory.EnumerateDirectories(picked)
+                .Where(c => IsSyncFolder(c) && !Path.GetFileName(c).StartsWith('.'))
+                .OrderBy(c => Path.GetFileName(c) == "Reader" ? 0 : 1).ThenBy(c => c, StringComparer.Ordinal)
+                .FirstOrDefault();
+            if (found is not null) return found;
             if (HoldsBooks(picked)) return Path.Combine(picked, "Reader");
         }
         catch { }
