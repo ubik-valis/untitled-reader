@@ -49,7 +49,9 @@ internal sealed class SyncPage : Grid
     private readonly PasswordBox password = new() { Header = "Password" };
     private readonly Button connect = new() { Content = "Connect" };
     private readonly Button syncNow = new() { Content = "Sync now" };
-    private readonly ProgressRing checking = new() { Width = 20, Height = 20, IsActive = false, Visibility = Visibility.Collapsed };
+    // Plain text, not a ProgressRing: adding the ring stopped this self-contained app inside WinUI
+    // (no default style found; smoke test crash dump, 2026-12-14).
+    private readonly TextBlock checking = new() { Text = "Checking the connection\u2026", Visibility = Visibility.Collapsed };
     // What the connection test found, next to the fields; separate from the sync status below.
     private readonly TextBlock problem = new() { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
@@ -165,7 +167,7 @@ internal sealed class SyncPage : Grid
         syncNow.Click += (_, _) => sync.Run(user: true);
         checking.Foreground = Palette.Brush(look.Accent);
         checking.VerticalAlignment = VerticalAlignment.Center;
-        AutomationProperties.SetName(checking, "Checking the connection");
+        AutomationProperties.SetLiveSetting(checking, AutomationLiveSetting.Polite);
         buttons.Children.Add(connect);
         buttons.Children.Add(checking);
         buttons.Children.Add(syncNow);
@@ -404,7 +406,6 @@ internal sealed class SyncPage : Grid
     private void SetBusy(bool on)
     {
         busy = on;
-        checking.IsActive = on;
         checking.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
         connect.IsEnabled = !on;
         foreach (var b in new Control[] { off, folder, webDav }) b.IsEnabled = !on;
