@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Download Untitled Reader</title>
+<meta name="description" content="A fast, light and private e-book reader for Windows, Mac, Linux and Android.">
+<link rel="icon" href="icon-light-512.png">
+<style>
+  :root {
+    --bg: #e9e3d7; --surface: #fbf8f2; --ink: #2b2620; --quiet: #6b6255; --accent: #b4532a;
+    --accent-ink: #fff; --line: #d9d0c0;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #0e0f12; --surface: #17191e; --ink: #ece6da; --quiet: #a59d90; --accent: #e18154;
+            --accent-ink: #15171c; --line: #2a2d34; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 17px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 48px 20px 64px; }
+  .hero { text-align: center; }
+  .hero picture img { width: 112px; height: 112px; }
+  h1 { font: 600 2.4rem/1.15 Georgia, "Iowan Old Style", "Times New Roman", serif; margin: 12px 0 8px; }
+  .tagline { color: var(--quiet); font-size: 1.15rem; margin: 0 0 28px; }
+  .card {
+    background: var(--surface); border: 1px solid var(--line); border-radius: 18px;
+    padding: 28px; margin: 0 0 20px;
+  }
+  .primary { text-align: center; }
+  .big {
+    display: inline-flex; align-items: center; gap: 10px; text-decoration: none;
+    background: var(--accent); color: var(--accent-ink); font-weight: 650; font-size: 1.25rem;
+    padding: 16px 32px; border-radius: 14px; min-height: 56px;
+  }
+  .big:hover { filter: brightness(1.06); }
+  .big:focus-visible, a:focus-visible, button:focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
+  .second { display: inline-block; margin: 12px 8px 0; color: var(--accent); font-weight: 600; }
+  .note { color: var(--quiet); font-size: .95rem; margin: 14px 0 0; }
+  .warn {
+    text-align: left; border-left: 4px solid var(--accent); padding: 10px 14px; margin: 18px 0 0;
+    background: color-mix(in srgb, var(--accent) 8%, transparent); border-radius: 6px; font-size: .95rem;
+  }
+  h2 { font: 600 1.35rem Georgia, "Times New Roman", serif; margin: 0 0 14px; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 10px 6px; border-top: 1px solid var(--line); vertical-align: top; }
+  td:first-child { width: 2em; font-size: 1.2rem; }
+  td a { color: var(--accent); font-weight: 600; }
+  ul.features { padding-left: 1.2em; margin: 0; }
+  ul.features li { margin: 4px 0; }
+  footer { text-align: center; color: var(--quiet); font-size: .9rem; margin-top: 32px; }
+  footer a { color: inherit; }
+  @media (prefers-reduced-motion: no-preference) { .big { transition: filter .15s; } }
+</style>
+</head>
+<body>
+<main>
+  <div class="hero">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="icon-dark-512.png">
+      <img src="icon-light-512.png" alt="App icon: two pages side by side">
+    </picture>
+    <h1>Untitled Reader</h1>
+    <p class="tagline">A fast, light and private e-book reader. 🧪 Early test version.</p>
+  </div>
+
+  <section class="card primary" aria-labelledby="get">
+    <h2 id="get" class="visually-plain">Download</h2>
+    <div id="choice">
+      <!-- Filled in for your system by the script below; without scripts, the full list is below. -->
+      <a class="big" href="#all">⬇️ Choose your download</a>
+    </div>
+    <p class="note" id="detected"></p>
+    <div class="warn" id="warning" hidden></div>
+  </section>
+
+  <section class="card" aria-labelledby="what">
+    <h2 id="what">✨ What it does</h2>
+    <ul class="features">
+      <li>📚 Real pages, justified text, a table of contents</li>
+      <li>🖍️ Highlights in six colours, notes and bookmarks</li>
+      <li>🎨 Paper, sepia, night and Nordic looks</li>
+      <li>🔄 Optional sync through a cloud folder you already use</li>
+      <li>🔒 No account, no ads, no tracking: your books stay with you</li>
+    </ul>
+  </section>
+
+  <section class="card" id="all" aria-labelledby="every">
+    <h2 id="every">All downloads</h2>
+    <table>
+      <tr><td>🪟</td><td><b>Windows</b> (most PCs)<br><a data-f="windows-x64-setup.exe">Installer</a> · <a data-f="windows-x64.zip">zip</a></td></tr>
+      <tr><td>🪟</td><td><b>Windows on Arm</b><br><a data-f="windows-arm64-setup.exe">Installer</a> · <a data-f="windows-arm64.zip">zip</a></td></tr>
+      <tr><td>🍎</td><td><b>Mac</b> (macOS 26 or later)<br><a data-f="macOS.pkg">Installer</a> · <a data-f="macOS-universal.zip">zip</a></td></tr>
+      <tr><td>🐧</td><td><b>Ubuntu, Debian</b><br><a data-f="linux-x86_64.deb">x86_64</a> · <a data-f="linux-aarch64.deb">Arm</a></td></tr>
+      <tr><td>🐧</td><td><b>Fedora, openSUSE</b><br><a data-f="linux-x86_64.rpm">x86_64</a> · <a data-f="linux-aarch64.rpm">Arm</a></td></tr>
+      <tr><td>🐧</td><td><b>Other Linux</b><br><a data-f="linux-x86_64.tar.gz">x86_64 .tar.gz</a> · <a data-f="linux-aarch64.tar.gz">Arm .tar.gz</a></td></tr>
+      <tr><td>🤖</td><td><b>Android</b> (10 or later)<br><a data-f="android-test.apk">APK</a></td></tr>
+      <tr><td>📱</td><td><b>iPhone, iPad</b><br>Not yet: Apple only allows TestFlight or the App Store.</td></tr>
+    </table>
+    <p class="note">Checksums: <a data-f="../SHA256SUMS.txt" id="sums">SHA256SUMS.txt</a> ·
+      <a href="https://github.com/ubik-valis/untitled-reader/releases/latest">release notes</a></p>
+  </section>
+
+  <footer>
+    Open source (Apache-2.0) ·
+    <a href="https://github.com/ubik-valis/untitled-reader">Source code</a> ·
+    <a href="https://github.com/ubik-valis/untitled-reader/blob/main/docs/CODE-SIGNING.md">Code signing policy</a><br>
+    This page uses no cookies, no tracking and nothing from other websites. GitHub hosts it.
+    "Untitled Reader" is a working title.
+  </footer>
+</main>
+<script>
+(function () {
+  var BASE = 'https://github.com/ubik-valis/untitled-reader/releases/latest/download/';
+  var all = document.querySelectorAll('a[data-f]');
+  for (var i = 0; i < all.length; i++) {
+    var f = all[i].getAttribute('data-f');
+    all[i].href = f.indexOf('../') === 0 ? BASE + f.slice(3) : BASE + 'UntitledReader-' + f;
+  }
+
+  var choices = {
+    'windows-x64': { label: 'Download for Windows', file: 'windows-x64-setup.exe', alt: ['Windows on Arm', 'windows-arm64-setup.exe'], unsigned: true },
+    'windows-arm64': { label: 'Download for Windows on Arm', file: 'windows-arm64-setup.exe', alt: ['Windows (x64)', 'windows-x64-setup.exe'], unsigned: true },
+    'mac': { label: 'Download for Mac', file: 'macOS.pkg', unsigned: true },
+    'linux': { label: 'Download for Ubuntu / Debian', file: 'linux-x86_64.deb', alt: ['Fedora / openSUSE (.rpm)', 'linux-x86_64.rpm'] },
+    'linux-arm': { label: 'Download for Ubuntu / Debian (Arm)', file: 'linux-aarch64.deb', alt: ['Fedora / openSUSE (.rpm)', 'linux-aarch64.rpm'] },
+    'android': { label: 'Download for Android', file: 'android-test.apk', unsigned: true }
+  };
+  var names = { 'windows-x64': 'Windows', 'windows-arm64': 'Windows on Arm', mac: 'a Mac', linux: 'Linux', 'linux-arm': 'Linux on Arm', android: 'Android' };
+
+  function show(key) {
+    var box = document.getElementById('choice');
+    var note = document.getElementById('detected');
+    var warn = document.getElementById('warning');
+    if (key === 'ios') {
+      note.textContent = 'Looks like an iPhone or iPad. Those versions aren’t available yet (Apple only allows TestFlight or the App Store). Downloads for computers and Android are below.';
+      return;
+    }
+    var c = choices[key];
+    if (!c) return;
+    box.textContent = '';
+    var a = document.createElement('a');
+    a.className = 'big'; a.href = BASE + 'UntitledReader-' + c.file;
+    a.textContent = '⬇️ ' + c.label;
+    box.appendChild(a);
+    if (c.alt) {
+      var b = document.createElement('a');
+      b.className = 'second'; b.href = BASE + 'UntitledReader-' + c.alt[1];
+      b.textContent = 'or ' + c.alt[0];
+      box.appendChild(document.createElement('br'));
+      box.appendChild(b);
+    }
+    note.textContent = 'We think you’re on ' + names[key] + '. Not right? Pick from all downloads below.';
+    if (key.indexOf('windows') === 0) {
+      warn.hidden = false;
+      warn.innerHTML = '⚠️ <b>Test builds aren’t signed yet.</b> Windows may say “Windows protected your PC”: click <b>More info → Run anyway</b>. If <b>Smart App Control</b> is on, Windows blocks unsigned apps completely; a Microsoft Store version that installs normally is on its way.';
+    } else if (key === 'mac') {
+      warn.hidden = false;
+      warn.innerHTML = '⚠️ <b>Test builds aren’t signed yet.</b> If macOS refuses to open it, go to <b>System Settings → Privacy &amp; Security</b> and click <b>Open Anyway</b>.';
+    } else if (key === 'android') {
+      warn.hidden = false;
+      warn.innerHTML = '⚠️ Android asks whether your browser may install apps: allow it. Uninstall an older test version first.';
+    }
+  }
+
+  function guess(ua, platform, arch) {
+    ua = ua || ''; platform = (platform || '').toLowerCase();
+    if (/android/i.test(ua) || platform === 'android') return 'android';
+    if (/iphone|ipad|ipod/i.test(ua) || platform === 'ios') return 'ios';
+    // iPadOS reports itself as a Mac; touch points tell them apart.
+    if (/macintosh|mac os x/i.test(ua) || platform === 'macos') return navigator.maxTouchPoints > 1 ? 'ios' : 'mac';
+    if (/windows/i.test(ua) || platform === 'windows') return arch === 'arm' || /arm64|aarch64/i.test(ua) ? 'windows-arm64' : 'windows-x64';
+    if (/linux|x11|cros/i.test(ua) || platform === 'linux' || platform === 'chrome os') return /aarch64|arm/i.test(ua) || arch === 'arm' ? 'linux-arm' : 'linux';
+    return null;
+  }
+
+  var d = navigator.userAgentData;
+  var first = guess(navigator.userAgent, d && d.platform, null);
+  show(first);
+  // Chromium browsers can tell Arm from x64 (asked only on this device; nothing is sent anywhere).
+  if (d && d.getHighEntropyValues) {
+    d.getHighEntropyValues(['architecture']).then(function (v) {
+      var better = guess(navigator.userAgent, d.platform, v.architecture);
+      if (better && better !== first) show(better);
+    }).catch(function () {});
+  }
+})();
+</script>
+</body>
+</html>

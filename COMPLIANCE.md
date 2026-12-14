@@ -123,3 +123,9 @@ Newest first. Not legal advice.
 | Area | Change | Rule | Decision |
 |---|---|---|---|
 | Code signing | `docs/CODE-SIGNING.md` describes what would be signed, team roles, MFA and the privacy statement SignPath requires. It says we're applying; nothing is signed yet. | Honest metadata (UWG § 5), CLAUDE.md §3 (no secrets in git) | The owner applies; the API token goes only into a GitHub secret set by the owner. Publisher shown would be "SignPath Foundation". |
+
+## 2026-12-14: Download page (GitHub Pages)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Website | `site/index.html` on GitHub Pages picks the download for the visitor's system in the browser (user agent and, in Chromium, the CPU type via `getHighEntropyValues`). Nothing is stored or sent; no cookies, no analytics, no outside fonts or scripts; strict content security policy. GitHub (the host) sees visitors' IP addresses under its own privacy terms. | TDDDG § 25 (no storage access), DSGVO | Fine for a test page. **Owner to decide:** an Impressum (§ 5 DDG) and a privacy note for the page once it's more than a project page, and a page on the future domain. |

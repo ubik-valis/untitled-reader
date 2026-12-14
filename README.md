@@ -13,7 +13,7 @@
 [![Latest release](https://img.shields.io/github/v/release/ubik-valis/untitled-reader?label=download)](https://github.com/ubik-valis/untitled-reader/releases/latest)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
-### [⬇️ Download the latest version](https://github.com/ubik-valis/untitled-reader/releases/latest)
+### [⬇️ Download for your computer or phone](https://ubik-valis.github.io/untitled-reader/)
 
 </div>
 
