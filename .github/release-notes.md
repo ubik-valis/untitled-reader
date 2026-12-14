@@ -6,8 +6,8 @@ Highlights and a proper library come in later phases.
 
 Every package in this release was installed on clean systems and started before it was published.
 
-These builds are **not signed** yet, so each system warns before opening them. See the README's
-[Download](https://github.com/ubik-valis/untitled-reader#download) section for how to open each one.
+These builds are **not signed** yet, so each system warns before opening them. See the README
+(Install section) for how to open each one: https://github.com/ubik-valis/untitled-reader#readme
 No iPhone or iPad download: Apple only allows those through TestFlight or the App Store.
 
 Check a download against `SHA256SUMS.txt`, for example `shasum -a 256 -c SHA256SUMS.txt`.
