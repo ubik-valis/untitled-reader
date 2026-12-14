@@ -9,6 +9,20 @@ struct ReaderView: View {
     /// The app's look: the bars use its colours (design/STYLE.md, "Reading screen").
     @Environment(\.look) private var look
 
+    /// Page turns from a keyboard (Mac, and iPad with a keyboard): the arrow keys and Space.
+    /// Invisible buttons, so the shortcuts work while the page has focus.
+    private var pageKeys: some View {
+        Group {
+            Button("Next Page") { model.next() }.keyboardShortcut(.rightArrow, modifiers: [])
+            Button("Next Page") { model.next() }.keyboardShortcut(.space, modifiers: [])
+            Button("Previous Page") { model.previous() }.keyboardShortcut(.leftArrow, modifiers: [])
+            Button("Previous Page") { model.previous() }.keyboardShortcut(.space, modifiers: .shift)
+        }
+        .frame(width: 0, height: 0)
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
     var body: some View {
         BookWebView(model: model)
             .background(background)
@@ -23,6 +37,7 @@ struct ReaderView: View {
             }
             .accessibilityAction(named: "Next Page") { model.next() }
             .accessibilityAction(named: "Previous Page") { model.previous() }
+            .background { pageKeys }
             .sheet(isPresented: $showsContents) { contents }
             .confirmationDialog("Open this link in your browser?", isPresented: externalBinding, titleVisibility: .visible) {
                 Button("Open Link") { if let u = model.externalLink { openURL(u) } }
