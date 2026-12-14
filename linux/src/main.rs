@@ -798,10 +798,9 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
         }
         "annotations" => annotations(shared, raw),
         "settings" => {
-            if let Some(v) = m.value.filter(|v| State::valid_typography(v)) {
-                if shared.1.borrow().state.typography != v {
-                    change(shared, |st| st.typography = v);
-                }
+            let fresh = |v: &String| State::valid_typography(v) && shared.1.borrow().state.typography != *v;
+            if let Some(v) = m.value.filter(fresh) {
+                change(shared, |st| st.typography = v);
             }
         }
         "search" => {
