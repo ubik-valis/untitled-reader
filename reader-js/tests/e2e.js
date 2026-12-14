@@ -80,6 +80,36 @@
     ok(msgs.filter(function (m) { return m.type === 'menu'; }).length === menus + 1, 'a tap in the middle opens the controls');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
     ok(state().page === 1, 'the right arrow key turns a page');
+    // Swipes follow the finger: a slow short drag springs back, a long one turns the page.
+    function touchAt(type, x) {
+      var t = new Touch({ identifier: 1, target: document.body, clientX: x, clientY: h / 2 });
+      document.body.dispatchEvent(new TouchEvent(type, { bubbles: true, cancelable: true, touches: type === 'touchend' ? [] : [t], changedTouches: [t] }));
+    }
+    if (window.Touch && window.TouchEvent) {
+      var at = state().page;
+      touchAt('touchstart', w * 0.6);
+      touchAt('touchmove', w * 0.6 - 20);
+      ok(/translate3d\(-20px/.test(document.body.style.transform), 'the page follows the finger', document.body.style.transform);
+      await wait(400);
+      touchAt('touchmove', w * 0.6 - 30);
+      touchAt('touchend', w * 0.6 - 30);
+      ok(state().page === at, 'a slow short drag springs back', state().page);
+      touchAt('touchstart', w * 0.8);
+      for (var x = w * 0.8; x >= w * 0.3; x -= 40) touchAt('touchmove', x);
+      touchAt('touchend', w * 0.3);
+      ok(state().page === at + 1, 'a long swipe turns one page', state().page);
+      await wait(400);
+      ok(!document.body.style.transform, 'the page settles in place after the swipe', document.body.style.transform);
+      window.reader.prev();
+    }
+    // Mouse wheel and trackpad: one page per gesture, however many events it sends.
+    var before = state().page;
+    for (var k = 0; k < 15; k++) document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: 12, bubbles: true, cancelable: true }));
+    ok(state().page === before + 1, 'one wheel gesture turns exactly one page', state().page - before);
+    await wait(300);
+    for (k = 0; k < 15; k++) document.body.dispatchEvent(new WheelEvent('wheel', { deltaY: -12, bubbles: true, cancelable: true }));
+    ok(state().page === before, 'wheeling back turns one page back', state().page);
+
     window.reader.goTo(0.5);
     var mid = state();
     ok(Math.abs(mid.progression - 0.5) < 0.2, 'goTo(0.5) lands mid-chapter', mid.progression);

@@ -240,14 +240,14 @@
   function next() {
     hideBar();
     turned();
-    if (page < pages - 1) show(page + 1);
+    if (page < pages - 1) { show(page + 1); if (!touch) animateTurn(1); }
     else post({ type: 'boundary', dir: 'next' });
   }
 
   function prev() {
     hideBar();
     turned();
-    if (page > 0) show(page - 1);
+    if (page > 0) { show(page - 1); if (!touch) animateTurn(-1); }
     else post({ type: 'boundary', dir: 'prev' });
   }
 
@@ -349,22 +349,102 @@
     if (zone(e.clientX) !== 0) e.preventDefault();
   });
 
-  var touchX = null;
+  // ---- Turning pages: animation, swipes that follow the finger, wheel and trackpad ----
+  // The page moves by a CSS transform on <body> that the browser animates on its own (no timers,
+  // no animation loop). The place itself is still the scroll position, so everything else
+  // (highlights, bookmarks, screen readers) sees whole pages only.
+
+  var reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var EASE = 'cubic-bezier(0.2, 0.7, 0.2, 1)';
+
+  function slideFrom(offset, ms, fade) {
+    var b = document.body;
+    if (!b) return;
+    if (reduceMotion) { b.style.transition = ''; b.style.transform = ''; b.style.opacity = ''; return; }
+    b.style.transition = 'none';
+    b.style.transform = offset ? 'translate3d(' + offset + 'px,0,0)' : '';
+    if (fade) b.style.opacity = '0.35';
+    void b.offsetWidth; // start from there
+    b.style.transition = 'transform ' + ms + 'ms ' + EASE + ', opacity ' + ms + 'ms ' + EASE;
+    b.style.transform = '';
+    b.style.opacity = '';
+  }
+  document.addEventListener('transitionend', function (e) {
+    if (e.target === document.body && e.propertyName === 'transform') document.body.style.transition = '';
+  });
+
+  // A page turned by a tap, click, key or wheel: the new page slides in a little and fades up.
+  function animateTurn(dir) {
+    slideFrom((rtl ? -dir : dir) * Math.min(width * 0.18, 120), 180, true);
+  }
+
+  var touch = null; // {x, y, t, dx, dragging}
   document.addEventListener('touchstart', function (e) {
-    if (ui(e.target) || panel) { touchX = null; return; }
-    touchX = e.touches.length === 1 ? e.touches[0].clientX : null;
+    if (ui(e.target) || panel || e.touches.length !== 1) { touch = null; return; }
+    var p = e.touches[0];
+    touch = { x: p.clientX, y: p.clientY, t: performance.now(), dx: 0, dragging: false };
   }, { passive: true });
-  document.addEventListener('touchend', function (e) {
-    if (touchX === null) return;
-    var dx = e.changedTouches[0].clientX - touchX;
-    touchX = null;
-    if (Math.abs(dx) < 50) return;
-    var sel = window.getSelection();
-    if (sel && !sel.isCollapsed) return;
+  document.addEventListener('touchmove', function (e) {
+    if (!touch || e.touches.length !== 1) return;
+    var p = e.touches[0];
+    var dx = p.clientX - touch.x, dy = p.clientY - touch.y;
+    if (!touch.dragging) {
+      var sel = window.getSelection();
+      if ((sel && !sel.isCollapsed) || Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) return;
+      touch.dragging = true;
+      hideBar();
+    }
+    e.preventDefault(); // the page script moves the page, not the web view
+    // Past the chapter's first or last page the page gives a little, like a rubber band.
+    var forward = (dx < 0) !== rtl;
+    var edge = forward ? page >= pages - 1 : page <= 0;
+    touch.dx = edge ? dx / 3 : dx;
+    var b = document.body;
+    b.style.transition = 'none';
+    b.style.transform = 'translate3d(' + touch.dx + 'px,0,0)';
+  }, { passive: false });
+  function endTouch() {
+    if (!touch) return;
+    var t = touch;
+    touch = null;
+    if (!t.dragging) return;
     swipedAt = performance.now();
-    if ((dx < 0) !== rtl) next();
-    else prev();
-  }, { passive: true });
+    var dx = t.dx, speed = Math.abs(dx) / Math.max(1, performance.now() - t.t);
+    var forward = (dx < 0) !== rtl;
+    var far = Math.abs(dx) > Math.min(80, width * 0.18) || (Math.abs(dx) > 24 && speed > 0.45);
+    var edge = forward ? page >= pages - 1 : page <= 0;
+    if (!far || edge) {
+      slideFrom(dx, 200, false); // back to where it was
+      if (far && edge) post({ type: 'boundary', dir: forward ? 'next' : 'prev' });
+      return;
+    }
+    hideBar();
+    turned();
+    var dir = forward ? 1 : -1;
+    show(page + dir);
+    // The new page continues from where the finger left the old one.
+    slideFrom(dx + (rtl ? -dir : dir) * width, 220, false);
+  }
+  document.addEventListener('touchend', endTouch, { passive: true });
+  document.addEventListener('touchcancel', endTouch, { passive: true });
+
+  // Mouse wheel and trackpad: one page per gesture. A gesture ends after a short pause, so a
+  // trackpad's coasting never turns several pages.
+  var wheel = { sum: 0, last: 0, used: false };
+  document.addEventListener('wheel', function (e) {
+    if (ui(e.target) || panel || e.ctrlKey) return; // ctrl+wheel is zoom
+    e.preventDefault();
+    var now = performance.now();
+    if (now - wheel.last > 220) { wheel.sum = 0; wheel.used = false; }
+    wheel.last = now;
+    if (wheel.used) return;
+    var d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+    if (e.deltaMode === 1) d *= 30; else if (e.deltaMode === 2) d *= width;
+    wheel.sum += d;
+    if (Math.abs(wheel.sum) < 40) return;
+    wheel.used = true;
+    if (wheel.sum > 0) next(); else prev();
+  }, { passive: false });
 
   document.addEventListener('keydown', function (e) {
     if (panel) {
