@@ -1,39 +1,72 @@
 using System.Diagnostics;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.UI;
+using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Web.WebView2.Core;
 using Windows.Storage.Pickers;
 using Windows.Storage.Streams;
+using Windows.UI.ViewManagement;
 
 namespace UntitledReader;
 
 /// <summary>
-/// The whole app in one window: the library, and the reading view for an open book.
-/// Every request the web view makes for https://book.local/… is answered by the core from
-/// inside the book; nothing else is loaded. The shared page script reports back with messages.
+/// The whole app in one window: the library, the reading view for an open book, Sync and
+/// Settings, under a title bar the app draws itself. Every request the web view makes for
+/// https://book.local/... is answered by the core from inside the book; nothing else is loaded.
+/// The shared page script reports back with messages.
 /// </summary>
 public sealed class MainWindow : Window
 {
-    private readonly Grid library = new();
-    private readonly ListView books = new() { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true };
-    private readonly TextBlock empty = new() { Text = "No books yet. Import an EPUB, or add the sample book.", Margin = new Thickness(24) };
+    private enum Screen { Library, Reader, Sync, Settings }
+
+    // Title bar: Library (reading only), the app's name or the book's title, Contents (reading only).
+    private readonly Grid titleBar = new() { MinHeight = 48 };
+    private readonly Grid dragArea = new() { Background = new SolidColorBrush(Colors.Transparent) };
+    private readonly StackPanel appLabel = new() { Orientation = Orientation.Horizontal, Spacing = 12, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+    private readonly TextBlock appName = new() { Text = "Untitled Reader", FontSize = 12, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock titleText = new() { FontSize = 13, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(12, 0, 12, 0) };
+    private readonly ColumnDefinition leftInset = new() { Width = new GridLength(0) };
+    private readonly ColumnDefinition rightInset = new() { Width = new GridLength(0) };
+    private readonly Button backButton = new();
+    private readonly Button contentsButton = new();
+
+    private readonly Grid screens = new();
+    private LibraryView? library;
+    private LibraryView.Section section = LibraryView.Section.Library;
+    private string query = "";
+    private SettingsPage? settingsPage;
+    private SyncPage? syncPage;
+    private bool syncPageStale;
+    private Screen screen = Screen.Library;
 
     private readonly Grid reader = new() { Visibility = Visibility.Collapsed };
     private readonly WebView2 web = new();
-    // Status line: chapter on the left, "Page 4 of 54 · 27%" on the right (design/STYLE.md).
+    // Status line: chapter on the left, "Page 4 of 54, 27%" on the right (design/STYLE.md).
     private readonly Grid statusRow = new() { Padding = new Thickness(24, 4, 24, 8) };
     private readonly TextBlock chapterText = new() { FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock statusText = new() { FontSize = 12 };
-    // Bars shown on a tap in the middle of the page.
-    private readonly Grid topBar = new() { Padding = new Thickness(8, 4, 8, 4), Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Top };
-    private readonly TextBlock titleText = new() { FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-    private readonly StackPanel bottomBar = new() { Orientation = Orientation.Horizontal, Spacing = 6, Padding = new Thickness(8, 6, 8, 10), Visibility = Visibility.Collapsed, HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Bottom };
+    // The bar shown on a tap in the middle of the page: previous page, A-, the four themes, A+, next page.
+    private readonly Border bottomBar = new()
+    {
+        Visibility = Visibility.Collapsed,
+        HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Bottom,
+        Margin = new Thickness(16, 0, 16, 12),
+        Padding = new Thickness(8, 6, 8, 6),
+        BorderThickness = new Thickness(1),
+    };
+    private readonly Border themeGroup = new() { Padding = new Thickness(3), CornerRadius = new CornerRadius(12) };
     private readonly List<Button> barButtons = new();
-    private readonly List<(Theme Theme, Button Button)> themeButtons = new();
+    private readonly List<(Theme Theme, RadioButton Button)> themeButtons = new();
+    private bool showingTheme;
 
     private CoreBook? book;
     private string bookId = "";
@@ -44,116 +77,315 @@ public sealed class MainWindow : Window
     private readonly State state = State.Load();
     // Sync (docs/SYNC.md): the position key of the open book, and each book file's own identifier.
     private readonly SyncManager sync;
-    private readonly SyncPage syncPage;
     private string syncKey = "";
     private readonly Dictionary<string, string> identifiers = new();
     private bool syncDialogOpen;
+
+    // The look (design/STYLE.md, "Look: Paper & Shelf") and what Windows says about colours.
+    private readonly UISettings ui = new();
+    private Palette look;
+    private (string, bool, bool, bool) lookKey;
 
     public MainWindow()
     {
         Title = "Untitled Reader";
         try { AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico")); } catch { }
+        look = Palette.Resolve(state.Appearance, ui, HighContrast);
 
-        // Library
-        var bar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(16) };
-        var heading = new TextBlock { Text = "Library", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Margin = new Thickness(0, 0, 24, 0) };
-        var import = new Button { Content = "Import EPUB…" };
-        import.Click += async (_, _) => await ImportAsync();
-        var sample = new Button { Content = "Add Sample Book", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
-        sample.Click += (_, _) => AddSample();
-        bar.Children.Add(heading);
-        bar.Children.Add(import);
-        bar.Children.Add(sample);
-        var syncButton = new Button { Content = "Sync" };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(syncButton, "Sync");
-        syncButton.Click += (_, _) => ShowSync(true);
-        bar.Children.Add(syncButton);
-        library.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        library.RowDefinitions.Add(new RowDefinition());
-        library.Children.Add(bar);
-        Grid.SetRow(books, 1);
-        Grid.SetRow(empty, 1);
-        library.Children.Add(books);
-        library.Children.Add(empty);
-        books.ItemClick += async (_, e) => await OpenAsync(((BookFile)e.ClickedItem).Path);
-
-        // Reader
-        reader.RowDefinitions.Add(new RowDefinition());
-        reader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        reader.Children.Add(web);
-        statusRow.ColumnDefinitions.Add(new ColumnDefinition());
-        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        Grid.SetColumn(statusText, 1);
-        statusRow.Children.Add(chapterText);
-        statusRow.Children.Add(statusText);
-        Grid.SetRow(statusRow, 1);
-        reader.Children.Add(statusRow);
-
-        // Top bar: Library, the book's title, Contents.
-        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        topBar.ColumnDefinitions.Add(new ColumnDefinition());
-        topBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var back = BarButton("\u2039", "Library", CloseBook);
-        var toc = BarButton("\u2630", "Contents", ShowContents);
-        Grid.SetColumn(titleText, 1);
-        Grid.SetColumn(toc, 2);
-        topBar.Children.Add(back);
-        topBar.Children.Add(titleText);
-        topBar.Children.Add(toc);
-        reader.Children.Add(topBar);
-
-        // Bottom bar: previous page, smaller text, the three themes, larger text, next page.
-        bottomBar.Children.Add(BarButton("\u2039", "Previous page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.prev()")));
-        bottomBar.Children.Add(BarButton("A\u2212", "Smaller text", () => Change(state.Settings with { FontSize = Math.Max(12, state.Settings.FontSize - 1) })));
-        var themes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(themes, "Theme");
-        foreach (var t in Enum.GetValues<Theme>())
-        {
-            var b = new Button { Content = ThemeStyle.Of(t).Label, MinWidth = 72, CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(0) };
-            b.Click += (_, _) => Change(state.Settings with { Theme = t });
-            themeButtons.Add((t, b));
-            themes.Children.Add(b);
-        }
-        bottomBar.Children.Add(themes);
-        bottomBar.Children.Add(BarButton("A+", "Larger text", () => Change(state.Settings with { FontSize = Math.Min(40, state.Settings.FontSize + 1) })));
-        bottomBar.Children.Add(BarButton("\u203A", "Next page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.next()")));
-        var bottomHost = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Visibility = Visibility.Collapsed };
-        bottomBar.HorizontalAlignment = HorizontalAlignment.Center;
-        bottomHost.Children.Add(bottomBar);
-        Grid.SetRow(bottomHost, 0);
-        reader.Children.Add(bottomHost);
-        bottomHostRef = bottomHost;
-        reader.KeyDown += OnKey;
+        BuildTitleBar();
+        BuildReader();
 
         sync = new SyncManager(state, DispatcherQueue, KnownPositions);
         sync.Finished += OnSynced;
-        syncPage = new SyncPage(this, state, sync, () => ShowSync(false)) { Visibility = Visibility.Collapsed };
+        sync.Changed += () => library?.SetSync(SyncLineNow());
+        // "2 min ago" moves on by itself.
+        var clock = DispatcherQueue.CreateTimer();
+        clock.Interval = TimeSpan.FromSeconds(30);
+        clock.Tick += (_, _) => library?.SetSync(SyncLineNow());
+        clock.Start();
 
         var root = new Grid();
-        root.Children.Add(library);
-        root.Children.Add(reader);
-        root.Children.Add(syncPage);
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition());
+        root.Children.Add(titleBar);
+        Grid.SetRow(screens, 1);
+        root.Children.Add(screens);
+        screens.Children.Add(reader);
         Content = root;
+
+        // A modern title bar: the app draws it, Windows keeps the caption buttons.
+        ExtendsContentIntoTitleBar = true;
+        SetTitleBar(dragArea);
+        try
+        {
+            if (AppWindowTitleBar.IsCustomizationSupported()) AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Tall;
+        }
+        catch { }
+        root.Loaded += (_, _) => UpdateInsets();
+        root.SizeChanged += (_, _) => UpdateInsets();
+
+        ApplyLook(force: true);
+        // Follow Windows: light or dark mode, high contrast, transparency effects. These come on
+        // another thread.
+        var queue = DispatcherQueue;
+        ui.ColorValuesChanged += (_, _) => queue.TryEnqueue(() => ApplyLook());
+        ui.AdvancedEffectsEnabledChanged += (_, _) => queue.TryEnqueue(() => ApplyLook());
+
         Closed += (_, _) =>
         {
             book?.Dispose();
             sync.Dispose();
+            clock.Stop();
         };
         // Sync when the app starts and whenever it comes to the front.
         Activated += (_, e) =>
         {
             if (e.WindowActivationState != WindowActivationState.Deactivated) sync.Run();
         };
-        Reload();
         sync.Run();
     }
 
-    private void ShowSync(bool show)
+    private static bool HighContrast
     {
-        if (show) syncPage.Refresh();
-        syncPage.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
-        library.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        get
+        {
+            try { return new AccessibilitySettings().HighContrast; }
+            catch { return false; }
+        }
     }
+
+    // ---- Title bar ----
+
+    private void BuildTitleBar()
+    {
+        titleBar.ColumnDefinitions.Add(leftInset);
+        titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleBar.ColumnDefinitions.Add(new ColumnDefinition());
+        titleBar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleBar.ColumnDefinitions.Add(rightInset);
+
+        var backRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        var chevron = new FontIcon { Glyph = "\uE76B", FontSize = 14 };
+        AutomationProperties.SetAccessibilityView(chevron, AccessibilityView.Raw);
+        backRow.Children.Add(chevron);
+        backRow.Children.Add(new TextBlock { Text = "Library", FontSize = 13 });
+        backButton.Content = backRow;
+        TitleButton(backButton, "Library");
+        backButton.Margin = new Thickness(6, 0, 0, 0);
+        backButton.Click += (_, _) => CloseBook();
+        Grid.SetColumn(backButton, 1);
+        titleBar.Children.Add(backButton);
+
+        // The drag area: the app's icon and name, or the open book's title.
+        try
+        {
+            var icon = new Image { Width = 16, Height = 16, Source = new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory, "Assets", "AppIcon.ico"))) };
+            AutomationProperties.SetAccessibilityView(icon, AccessibilityView.Raw);
+            appLabel.Children.Add(icon);
+        }
+        catch { }
+        appLabel.Children.Add(appName);
+        dragArea.Children.Add(appLabel);
+        dragArea.Children.Add(titleText);
+        Grid.SetColumn(dragArea, 2);
+        titleBar.Children.Add(dragArea);
+
+        contentsButton.Content = new FontIcon { Glyph = "\uE8FD", FontSize = 16 };
+        TitleButton(contentsButton, "Contents");
+        contentsButton.Margin = new Thickness(0, 0, 4, 0);
+        contentsButton.Click += (_, _) => ShowContents();
+        Grid.SetColumn(contentsButton, 3);
+        titleBar.Children.Add(contentsButton);
+    }
+
+    private static void TitleButton(Button b, string name)
+    {
+        b.Background = new SolidColorBrush(Colors.Transparent);
+        b.BorderThickness = new Thickness(0);
+        b.MinWidth = 40;
+        b.MinHeight = 36;
+        b.Padding = new Thickness(10, 0, 10, 0);
+        b.CornerRadius = new CornerRadius(Palette.ControlRadius);
+        b.VerticalAlignment = VerticalAlignment.Center;
+        b.Visibility = Visibility.Collapsed;
+        AutomationProperties.SetName(b, name);
+        ToolTipService.SetToolTip(b, name);
+    }
+
+    /// <summary>Keeps the app's title bar clear of the window's caption buttons.</summary>
+    private void UpdateInsets()
+    {
+        try
+        {
+            if (Content?.XamlRoot is not { } xr || xr.RasterizationScale <= 0) return;
+            var tb = AppWindow.TitleBar;
+            leftInset.Width = new GridLength(tb.LeftInset / xr.RasterizationScale);
+            rightInset.Width = new GridLength(tb.RightInset / xr.RasterizationScale);
+        }
+        catch { }
+    }
+
+    /// <summary>Title bar colours for the screen shown: the page's while reading, the look's otherwise.</summary>
+    private void UpdateTitleBar()
+    {
+        var reading = screen == Screen.Reader;
+        backButton.Visibility = contentsButton.Visibility = reading ? Visibility.Visible : Visibility.Collapsed;
+        titleText.Visibility = reading ? Visibility.Visible : Visibility.Collapsed;
+        appLabel.Visibility = reading ? Visibility.Collapsed : Visibility.Visible;
+
+        Windows.UI.Color background, text, secondary, accent;
+        if (reading && !look.HighContrast)
+        {
+            var theme = ThemeStyle.Of(PageTheme);
+            background = Palette.Hex(theme.Background);
+            text = Palette.Hex(theme.Text);
+            secondary = Palette.Hex(theme.Secondary);
+            accent = Palette.Hex(theme.Accent);
+            titleBar.Background = Palette.Brush(background);
+            titleBar.RequestedTheme = PageTheme == Theme.Night ? ElementTheme.Dark : ElementTheme.Light;
+        }
+        else
+        {
+            background = look.HighContrast ? look.Background : look.Glass ? Colors.Transparent : look.SurfaceRaised;
+            text = look.Text;
+            secondary = look.Secondary;
+            accent = look.Accent;
+            titleBar.Background = look.WindowBrush;
+            titleBar.RequestedTheme = look.ElementTheme;
+        }
+        titleText.Foreground = Palette.Brush(text);
+        appName.Foreground = Palette.Brush(secondary);
+        foreach (var b in new[] { backButton, contentsButton })
+        {
+            b.Foreground = Palette.Brush(look.HighContrast ? text : accent);
+            if (!look.HighContrast)
+            {
+                b.FocusVisualPrimaryBrush = Palette.Brush(text);
+                b.FocusVisualSecondaryBrush = Palette.Brush(Windows.UI.Color.FromArgb(255, background.R, background.G, background.B));
+            }
+        }
+
+        // The caption buttons (minimise, maximise, close) in the same colours.
+        try
+        {
+            if (!AppWindowTitleBar.IsCustomizationSupported()) return;
+            var tb = AppWindow.TitleBar;
+            if (look.HighContrast)
+            {
+                tb.ButtonBackgroundColor = tb.ButtonInactiveBackgroundColor = null;
+                tb.ButtonForegroundColor = tb.ButtonInactiveForegroundColor = null;
+                tb.ButtonHoverBackgroundColor = tb.ButtonPressedBackgroundColor = null;
+                tb.ButtonHoverForegroundColor = tb.ButtonPressedForegroundColor = null;
+                return;
+            }
+            tb.ButtonBackgroundColor = tb.ButtonInactiveBackgroundColor = Colors.Transparent;
+            tb.ButtonForegroundColor = tb.ButtonHoverForegroundColor = tb.ButtonPressedForegroundColor = text;
+            tb.ButtonInactiveForegroundColor = secondary;
+            tb.ButtonHoverBackgroundColor = Palette.Mix(Windows.UI.Color.FromArgb(0, text.R, text.G, text.B), text, 0.09);
+            tb.ButtonPressedBackgroundColor = Palette.Mix(Windows.UI.Color.FromArgb(0, text.R, text.G, text.B), text, 0.16);
+        }
+        catch { }
+    }
+
+    // ---- Look ----
+
+    /// <summary>Picks the look from the setting and Windows, and rebuilds the screens if it changed.</summary>
+    private void ApplyLook(bool force = false)
+    {
+        var next = Palette.Resolve(state.Appearance, ui, HighContrast);
+        var key = (next.Look.Key, next.Glass, next.HighContrast, next.Dark);
+        // High contrast themes change colours without changing the key.
+        if (!force && key == lookKey && !next.HighContrast) return;
+        var pageBefore = book is null ? (Theme?)null : PageTheme;
+        look = next;
+        lookKey = key;
+
+        SystemBackdrop = look.Glass ? SystemBackdrop as MicaBackdrop ?? new MicaBackdrop() : null;
+        if (Content is FrameworkElement root)
+        {
+            root.RequestedTheme = look.ElementTheme;
+            ((Panel)root).Background = look.WindowBrush;
+        }
+
+        BuildLibrary();
+        if (settingsPage is not null)
+        {
+            screens.Children.Remove(settingsPage);
+            settingsPage = null;
+            if (screen == Screen.Settings) ShowScreen(Screen.Settings);
+        }
+        // The Sync screen keeps what someone is typing: it changes its look when next opened.
+        if (screen == Screen.Sync) syncPageStale = true;
+        else DropSyncPage();
+
+        ApplyColors();
+        if (book is not null && pageBefore != PageTheme) Restyle();
+        UpdateTitleBar();
+    }
+
+    private void BuildLibrary()
+    {
+        if (library is not null)
+        {
+            section = library.Current;
+            query = library.Query;
+            screens.Children.Remove(library);
+        }
+        library = new LibraryView(look, section, query, b => _ = OpenAsync(b.Path), () => _ = ImportAsync(), AddSample,
+            () => ShowScreen(Screen.Sync), () => ShowScreen(Screen.Settings))
+        {
+            Visibility = screen == Screen.Library ? Visibility.Visible : Visibility.Collapsed,
+        };
+        screens.Children.Insert(0, library);
+        library.SetBooks(Entries());
+        library.SetSync(SyncLineNow());
+    }
+
+    private void DropSyncPage()
+    {
+        if (syncPage is null) return;
+        syncPage.Detach();
+        screens.Children.Remove(syncPage);
+        syncPage = null;
+        syncPageStale = false;
+    }
+
+    private void ShowScreen(Screen next)
+    {
+        if (next != Screen.Sync && syncPageStale) DropSyncPage();
+        if (next == Screen.Sync && syncPage is null)
+        {
+            syncPage = new SyncPage(this, state, sync, look, () => ShowScreen(Screen.Library));
+            screens.Children.Add(syncPage);
+        }
+        if (next == Screen.Settings && settingsPage is null)
+        {
+            settingsPage = new SettingsPage(look, state.Appearance, ui, ChooseAppearance, () => ShowScreen(Screen.Library));
+            screens.Children.Add(settingsPage);
+        }
+        if (next == Screen.Sync) syncPage!.Refresh();
+        var was = screen;
+        screen = next;
+        if (library is not null) library.Visibility = next == Screen.Library ? Visibility.Visible : Visibility.Collapsed;
+        reader.Visibility = next == Screen.Reader ? Visibility.Visible : Visibility.Collapsed;
+        if (syncPage is not null) syncPage.Visibility = next == Screen.Sync ? Visibility.Visible : Visibility.Collapsed;
+        if (settingsPage is not null) settingsPage.Visibility = next == Screen.Settings ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTitleBar();
+        if (next == Screen.Library && was != Screen.Library && was != Screen.Reader) library?.FocusSection();
+    }
+
+    private void ChooseAppearance(string key)
+    {
+        if (key == state.Appearance) return;
+        state.Appearance = key;
+        // The new look's page theme applies until someone picks another in the reader.
+        state.ThemeChosen = false;
+        state.Save();
+        ApplyLook(force: true);
+        settingsPage?.FocusChoice(key);
+    }
+
+    // ---- Library ----
 
     /// <summary>Every saved position as a sync key and value, for books still in the library.</summary>
     private List<(string Key, string Value)> KnownPositions() =>
@@ -164,13 +396,18 @@ public sealed class MainWindow : Window
 
     private static string ThemeName(Theme t) => t.ToString().ToLowerInvariant();
 
-    /// <summary>After a sync: apply the synced theme, or ask what to do when the library changed.</summary>
+    /// <summary>After a sync: apply a newly synced theme, or ask what to do when the library changed.</summary>
     private async void OnSynced(SyncResult result, string? theme)
     {
         if (result.Ok)
         {
-            var synced = Enum.GetValues<Theme>().Where(t => ThemeName(t) == theme).Select(t => (Theme?)t).FirstOrDefault();
-            if (synced is Theme chosen && chosen != state.Settings.Theme) Change(state.Settings with { Theme = chosen });
+            // Only a theme someone picked since the last sync; the look's own page theme stays otherwise.
+            if (theme is not null && theme != state.SyncedTheme)
+            {
+                state.SyncedTheme = theme;
+                if (ThemeStyle.FromKey(theme) is Theme chosen && (chosen != PageTheme || !state.ThemeIsChosen)) ChooseTheme(chosen, fromSync: true);
+                else state.Save();
+            }
             return;
         }
         if (!result.LibraryChanged || syncDialogOpen || Content.XamlRoot is null) return;
@@ -183,13 +420,14 @@ public sealed class MainWindow : Window
                 PrimaryButtonText = "Sync with this folder",
                 SecondaryButtonText = "Turn off sync",
                 XamlRoot = Content.XamlRoot,
+                RequestedTheme = look.ElementTheme,
             };
             var answer = await dialog.ShowAsync();
             if (answer == ContentDialogResult.Primary) sync.JoinLibrary();
             else if (answer == ContentDialogResult.Secondary)
             {
                 sync.TurnOff();
-                if (syncPage.Visibility == Visibility.Visible) syncPage.Refresh();
+                if (screen == Screen.Sync) syncPage?.Refresh();
             }
         }
         catch (Exception)
@@ -202,29 +440,33 @@ public sealed class MainWindow : Window
         }
     }
 
-    private Grid? bottomHostRef;
-
-    private static Windows.UI.Color Hex(string hex)
+    /// <summary>The sidebar's sync line: tick, "Synced", "OneDrive, 2 min ago" (design/STYLE.md).</summary>
+    private SyncLine SyncLineNow()
     {
-        var (r, g, b) = ThemeStyle.Rgb(hex);
-        return Windows.UI.Color.FromArgb(255, r, g, b);
+        if (!sync.IsOn) return new SyncLine(SyncLineKind.Off, "Sync is off", "Set up sync");
+        var where = Provider(state.Sync);
+        if (sync.IsRunning) return new SyncLine(SyncLineKind.Running, "Syncing\u2026", where);
+        if (sync.Last is { Ok: false }) return new SyncLine(SyncLineKind.Problem, "Not synced", "Open Sync to see why");
+        if (sync.LastSynced is DateTime at) return new SyncLine(SyncLineKind.Synced, "Synced", $"{where} \u00B7 {Ago(at)}");
+        return new SyncLine(SyncLineKind.Off, "Not synced yet", where);
     }
 
-    private Button BarButton(string label, string name, Action action)
+    private static string Provider(SyncSettings s)
     {
-        var b = new Button { Content = label, FontSize = 18, MinWidth = 44, Background = new SolidColorBrush(Colors.Transparent), BorderThickness = new Thickness(0) };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, name);
-        b.Click += (_, _) => action();
-        barButtons.Add(b);
-        return b;
+        if (s.Mode == SyncMode.WebDav) return "WebDAV";
+        foreach (var known in new[] { "OneDrive", "Dropbox", "Nextcloud", "ownCloud", "Syncthing", "Google Drive", "iCloud Drive", "pCloud", "Box" })
+            if (s.Folder.Contains(known, StringComparison.OrdinalIgnoreCase)) return known;
+        var name = Path.GetFileName(s.Folder.TrimEnd('\\', '/'));
+        return name.Length > 0 ? name : "Folder";
     }
 
-    private void ShowControls(bool show)
+    private static string Ago(DateTime at)
     {
-        var v = show ? Visibility.Visible : Visibility.Collapsed;
-        topBar.Visibility = v;
-        if (bottomHostRef is not null) bottomHostRef.Visibility = v;
-        bottomBar.Visibility = v;
+        var d = DateTime.Now - at;
+        if (d < TimeSpan.FromMinutes(1)) return "just now";
+        if (d < TimeSpan.FromHours(1)) return $"{(int)d.TotalMinutes} min ago";
+        if (d < TimeSpan.FromDays(1)) return $"{(int)d.TotalHours} h ago";
+        return at.ToString("d");
     }
 
     private static string Folder
@@ -239,26 +481,79 @@ public sealed class MainWindow : Window
 
     private static string BooksFolder => Path.Combine(Folder, "Books");
 
-    private void Reload()
+    private void Reload() => library?.SetBooks(Entries());
+
+    /// <summary>The books on the shelf: most recently read first, then by title (design/STYLE.md).</summary>
+    private List<BookEntry> Entries() =>
+        Directory.GetFiles(BooksFolder, "*.epub")
+            .Select(f =>
+            {
+                var info = InfoOf(f);
+                var name = Path.GetFileName(f);
+                return new BookEntry(f, name, info.Title, info.Authors, info.Cover, state.Positions.GetValueOrDefault(name));
+            })
+            .OrderByDescending(b => b.Position?.ReadAt ?? 0)
+            .ThenBy(b => b.Title, StringComparer.CurrentCultureIgnoreCase)
+            .ToList();
+
+    private sealed record BookInfo(string Title, string Authors, ImageSource? Cover);
+
+    // What each book says about itself, by file name, size and date, so each book is opened only once.
+    private readonly Dictionary<string, BookInfo> infos = new();
+
+    private BookInfo InfoOf(string path)
     {
-        var files = Directory.GetFiles(BooksFolder, "*.epub").OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase).ToList();
-        books.ItemsSource = files.Select(f => new BookFile(f, TitleOf(f))).OrderBy(b => b.Title, StringComparer.CurrentCultureIgnoreCase).ToList();
-        empty.Visibility = files.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        var file = new FileInfo(path);
+        var key = $"{file.Name}|{file.Length}|{file.LastWriteTimeUtc.Ticks}";
+        if (infos.TryGetValue(key, out var known)) return known;
+        var title = "";
+        var authors = "";
+        ImageSource? cover = null;
+        try
+        {
+            using var b = CoreBook.Open(path);
+            title = b.Title.Trim();
+            authors = string.Join(", ", b.Authors);
+            identifiers[file.Name] = b.Identifier;
+            cover = CoverOf(b);
+        }
+        catch { }
+        // The book's own title; the file name only if it has none.
+        if (title.Length == 0) title = Path.GetFileNameWithoutExtension(path);
+        var info = new BookInfo(title, authors, cover);
+        infos[key] = info;
+        return info;
     }
 
-    // Titles already read, by file name, size and date, so each book is opened only once.
-    private readonly Dictionary<string, string> titles = new();
-
-    private string TitleOf(string path)
+    /// <summary>The book's cover picture ("cover" in the book info, its bytes from the core), or null.</summary>
+    private static ImageSource? CoverOf(CoreBook b)
     {
-        var info = new FileInfo(path);
-        var key = $"{info.Name}|{info.Length}|{info.LastWriteTimeUtc.Ticks}";
-        if (titles.TryGetValue(key, out var known)) return known;
-        var title = "";
-        try { using var b = CoreBook.Open(path); title = b.Title.Trim(); identifiers[info.Name] = b.Identifier; } catch { }
-        if (title.Length == 0) title = Path.GetFileNameWithoutExtension(path);
-        titles[key] = title;
-        return title;
+        if (b.Cover is null || b.Resource("/" + b.Cover) is not { } found) return null;
+        try
+        {
+            var stream = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(stream.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(found.Bytes);
+                writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+                writer.DetachStream();
+            }
+            stream.Seek(0);
+            if (found.Mime.StartsWith("image/svg", StringComparison.OrdinalIgnoreCase))
+            {
+                var svg = new SvgImageSource { RasterizePixelWidth = 264 };
+                _ = svg.SetSourceAsync(stream);
+                return svg;
+            }
+            // A picture that can't be read leaves the plain cover showing underneath.
+            var bitmap = new BitmapImage { DecodePixelWidth = 264, DecodePixelType = DecodePixelType.Logical };
+            _ = bitmap.SetSourceAsync(stream);
+            return bitmap;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private async Task ImportAsync()
@@ -290,9 +585,84 @@ public sealed class MainWindow : Window
         catch (Exception e)
         {
             File.Delete(temp);
-            _ = new ContentDialog { Title = "Can't add the book", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot }.ShowAsync();
+            _ = new ContentDialog { Title = "Can't add the book", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme }.ShowAsync();
         }
     }
+
+    // ---- Reader ----
+
+    private void BuildReader()
+    {
+        reader.RowDefinitions.Add(new RowDefinition());
+        reader.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        reader.Children.Add(web);
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition());
+        statusRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(statusText, 1);
+        statusRow.Children.Add(chapterText);
+        statusRow.Children.Add(statusText);
+        Grid.SetRow(statusRow, 1);
+        reader.Children.Add(statusRow);
+
+        // Bottom bar: previous page, smaller text, the four themes, larger text, next page.
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        row.Children.Add(BarButton(new FontIcon { Glyph = "\uE76B", FontSize = 14 }, "Previous page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.prev()")));
+        row.Children.Add(BarButton("A\u2212", "Smaller text", () => ChangeSize(state.Settings.FontSize - 1)));
+        // A four-way choice, so the current theme is always visible (design/STYLE.md).
+        var themes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+        foreach (var t in Enum.GetValues<Theme>())
+        {
+            var label = ThemeStyle.Of(t).Label;
+            var b = Palette.PillButton(label, label, "PageTheme", PaintTheme);
+            // Minimum sizes only, so the labels grow with Windows' text size.
+            b.MinWidth = 68;
+            b.MinHeight = 30;
+            b.Padding = new Thickness(10, 4, 10, 4);
+            b.FontSize = 13;
+            b.CornerRadius = new CornerRadius(9);
+            b.Checked += (_, _) => { if (!showingTheme) ChooseTheme(t); };
+            // Panels aren't seen by screen readers, so each choice says what it chooses.
+            AutomationProperties.SetHelpText(b, "Theme");
+            AutomationProperties.SetPositionInSet(b, themeButtons.Count + 1);
+            AutomationProperties.SetSizeOfSet(b, Enum.GetValues<Theme>().Length);
+            themeButtons.Add((t, b));
+            themes.Children.Add(b);
+        }
+        themeGroup.Child = themes;
+        row.Children.Add(themeGroup);
+        row.Children.Add(BarButton("A+", "Larger text", () => ChangeSize(state.Settings.FontSize + 1)));
+        row.Children.Add(BarButton(new FontIcon { Glyph = "\uE76C", FontSize = 14 }, "Next page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.next()")));
+        bottomBar.Child = row;
+        reader.Children.Add(bottomBar);
+        reader.KeyDown += OnKey;
+    }
+
+    private Button BarButton(object content, string name, Action action)
+    {
+        var b = new Button
+        {
+            Content = content,
+            FontSize = 16,
+            MinWidth = 40,
+            MinHeight = 36,
+            Padding = new Thickness(8, 2, 8, 2),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(Palette.ControlRadius),
+        };
+        AutomationProperties.SetName(b, name);
+        ToolTipService.SetToolTip(b, name);
+        b.Click += (_, _) => action();
+        barButtons.Add(b);
+        return b;
+    }
+
+    /// <summary>The page theme: the one picked in the reader, else the look's (Paper and Glass: Sepia).</summary>
+    private Theme PageTheme => state.ThemeIsChosen ? state.Settings.Theme : look.Look.Page;
+
+    private ReadingSettings Effective => state.Settings with { Theme = PageTheme };
+
+    private void ShowControls(bool show) => bottomBar.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
 
     private async Task OpenAsync(string path)
     {
@@ -302,7 +672,7 @@ public sealed class MainWindow : Window
         }
         catch (Exception e)
         {
-            await new ContentDialog { Title = "Can't open the book", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot }.ShowAsync();
+            await new ContentDialog { Title = "Can't open the book", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme }.ShowAsync();
             return;
         }
         opened.Restart();
@@ -310,9 +680,9 @@ public sealed class MainWindow : Window
         identifiers[bookId] = book.Identifier;
         syncKey = CoreSync.BookKey(book.Identifier, bookId);
         titleText.Text = book.Title;
-        book.Apply(state.Settings);
-        library.Visibility = Visibility.Collapsed;
-        reader.Visibility = Visibility.Visible;
+        chapterText.Text = statusText.Text = "";
+        book.Apply(Effective);
+        ShowScreen(Screen.Reader);
         ApplyColors();
         await EnsureWebAsync();
         var (savedSpine, savedProgression) = state.Positions.TryGetValue(bookId, out var p) ? (p.Spine, p.Progression) : (0, 0.0);
@@ -321,17 +691,19 @@ public sealed class MainWindow : Window
             (savedSpine, savedProgression) = (syncedSpine, syncedProgression);
         if (book is null) return;
         Load(Math.Clamp(savedSpine, 0, book.Spine.Count - 1), $"rp={savedProgression.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+        web.Focus(FocusState.Programmatic);
     }
 
     private void CloseBook()
     {
         ShowControls(false);
-        reader.Visibility = Visibility.Collapsed;
-        library.Visibility = Visibility.Visible;
+        ShowScreen(Screen.Library);
         if (webReady) web.CoreWebView2.Navigate("about:blank");
         book?.Dispose();
         book = null;
         syncKey = "";
+        Reload();
+        library?.FocusSection();
         sync.Run();
     }
 
@@ -399,48 +771,107 @@ public sealed class MainWindow : Window
         Load(i, hash);
     }
 
-    private void Change(ReadingSettings s)
+    /// <summary>Someone picked a page theme in the reader (or one came from sync).</summary>
+    private void ChooseTheme(Theme t, bool fromSync = false)
     {
-        var themeChanged = s.Theme != state.Settings.Theme;
-        state.Settings = s;
+        var changed = t != PageTheme || !state.ThemeIsChosen;
+        state.Settings = state.Settings with { Theme = t };
+        state.ThemeChosen = true;
+        if (!fromSync && changed)
+        {
+            sync.Set(CoreSync.ThemeKey, ThemeName(t));
+            state.SyncedTheme = ThemeName(t);
+        }
         state.Save();
-        if (themeChanged) sync.Set(CoreSync.ThemeKey, ThemeName(s.Theme));
-        book?.Apply(s);
+        Restyle();
+    }
+
+    /// <summary>Text size steps by 1 px between 12 and 40 (design/STYLE.md).</summary>
+    private void ChangeSize(int size)
+    {
+        state.Settings = state.Settings with { FontSize = Math.Clamp(size, 12, 40) };
+        state.Save();
+        Restyle();
+    }
+
+    private void Restyle()
+    {
         ApplyColors();
+        UpdateTitleBar();
+        if (book is null) return;
+        book.Apply(Effective);
         _ = web.CoreWebView2?.ExecuteScriptAsync("reader.restyle()");
     }
 
+    /// <summary>The reading view in the page theme's colours, from the core (design/STYLE.md, "Page themes").</summary>
     private void ApplyColors()
     {
-        // The theme's colours come from the core (design/STYLE.md).
-        var style = ThemeStyle.Of(state.Settings.Theme);
-        var bg = Hex(style.Background);
-        var accent = new SolidColorBrush(Hex(style.Accent));
-        var bar = new SolidColorBrush(Hex(style.Bar));
-        reader.Background = new SolidColorBrush(bg);
-        web.DefaultBackgroundColor = bg;
-        statusRow.Background = new SolidColorBrush(bg);
-        chapterText.Foreground = statusText.Foreground = new SolidColorBrush(Hex(style.Secondary));
-        topBar.Background = bar;
-        if (bottomHostRef is not null) bottomHostRef.Background = bar;
-        titleText.Foreground = new SolidColorBrush(Hex(style.Text));
-        foreach (var b in barButtons) b.Foreground = accent;
+        var style = ThemeStyle.Of(PageTheme);
+        var hc = look.HighContrast;
+        var bg = hc ? look.Background : Palette.Hex(style.Background);
+        var text = hc ? look.Text : Palette.Hex(style.Text);
+        var secondary = hc ? look.Text : Palette.Hex(style.Secondary);
+        var accent = hc ? look.Text : Palette.Hex(style.Accent);
+        reader.Background = Palette.Brush(Palette.Hex(style.Background));
+        web.DefaultBackgroundColor = Palette.Hex(style.Background);
+        statusRow.Background = Palette.Brush(bg);
+        chapterText.Foreground = statusText.Foreground = Palette.Brush(secondary);
+        bottomBar.Background = look.BarBrush(style);
+        bottomBar.BorderBrush = Palette.Brush(hc ? text : Windows.UI.Color.FromArgb(31, text.R, text.G, text.B));
+        bottomBar.CornerRadius = new CornerRadius(look.Glass ? 22 : 14);
+        themeGroup.Background = Palette.Brush(hc ? bg : Windows.UI.Color.FromArgb(18, text.R, text.G, text.B));
+        foreach (var b in barButtons)
+        {
+            b.Foreground = Palette.Brush(accent);
+            if (!hc)
+            {
+                b.FocusVisualPrimaryBrush = Palette.Brush(text);
+                b.FocusVisualSecondaryBrush = Palette.Brush(Palette.Hex(style.Bar));
+            }
+        }
+        reader.RequestedTheme = hc ? ElementTheme.Default : PageTheme == Theme.Night ? ElementTheme.Dark : ElementTheme.Light;
+
+        // The chosen theme is checked, which also says "selected" to screen readers.
+        showingTheme = true;
         foreach (var (t, b) in themeButtons)
         {
-            var selected = t == state.Settings.Theme;
-            b.Background = selected ? accent : new SolidColorBrush(Colors.Transparent);
-            b.Foreground = selected ? bar : accent;
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetItemStatus(b, selected ? "Selected" : "");
+            b.IsChecked = t == PageTheme;
+            PaintTheme(b, b.IsChecked == true);
         }
-        reader.RequestedTheme = state.Settings.Theme == Theme.Night ? ElementTheme.Dark : ElementTheme.Light;
+        showingTheme = false;
+    }
+
+    private void PaintTheme(RadioButton b, bool on)
+    {
+        if (look is null) return;
+        var style = ThemeStyle.Of(PageTheme);
+        if (look.HighContrast)
+        {
+            b.Background = on ? Palette.Brush(look.Accent) : new SolidColorBrush(Colors.Transparent);
+            b.Foreground = Palette.Brush(on ? look.OnAccent : look.Text);
+            return;
+        }
+        b.Background = on ? Palette.Brush(Palette.Hex(style.Accent)) : new SolidColorBrush(Colors.Transparent);
+        b.Foreground = Palette.Brush(Palette.Hex(on ? style.Bar : style.Text));
+        b.FontWeight = on ? Microsoft.UI.Text.FontWeights.SemiBold : Microsoft.UI.Text.FontWeights.Normal;
+        b.FocusVisualPrimaryBrush = Palette.Brush(Palette.Hex(style.Text));
+        b.FocusVisualSecondaryBrush = Palette.Brush(Palette.Hex(style.Bar));
     }
 
     private async void ShowContents()
     {
         if (book is null) return;
-        var list = new ListView { IsItemClickEnabled = true, MaxHeight = 480 };
+        var list = new ListView { IsItemClickEnabled = true, MaxHeight = 480, SelectionMode = ListViewSelectionMode.None };
+        AutomationProperties.SetName(list, "Contents");
         list.ItemsSource = book.Toc.Select(t => new string(' ', t.Depth * 4) + t.Title).ToList();
-        var dialog = new ContentDialog { Title = "Contents", Content = list, CloseButtonText = "Close", XamlRoot = Content.XamlRoot };
+        var dialog = new ContentDialog
+        {
+            Title = "Contents",
+            Content = list,
+            CloseButtonText = "Close",
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = look.HighContrast ? ElementTheme.Default : PageTheme == Theme.Night ? ElementTheme.Dark : ElementTheme.Light,
+        };
         list.ItemClick += (_, e) =>
         {
             var i = ((List<string>)list.ItemsSource).IndexOf((string)e.ClickedItem);
@@ -448,7 +879,8 @@ public sealed class MainWindow : Window
             ShowControls(false);
             if (i >= 0) Go(book.Toc[i].Href);
         };
-        await dialog.ShowAsync();
+        try { await dialog.ShowAsync(); }
+        catch (Exception) { /* another dialog is open */ }
     }
 
     private void OnKey(object sender, KeyRoutedEventArgs e)
@@ -471,10 +903,12 @@ public sealed class MainWindow : Window
                 page = m.page ?? 0;
                 pages = Math.Max(1, m.pages ?? 1);
                 progression = m.progression ?? 0;
-                state.Positions[bookId] = new Position(spine, progression);
+                (chapterText.Text, statusText.Text) = book.Status(spine, page, pages, progression);
+                var finished = spine >= book.Spine.Count - 1 && page >= pages - 1;
+                state.Positions[bookId] = new Position(spine, progression, book.TotalProgression(spine, progression),
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), finished, chapterText.Text);
                 state.Save();
                 sync.Set(syncKey, CoreSync.PositionValue(spine, progression));
-                (chapterText.Text, statusText.Text) = book.Status(spine, page, pages, progression);
                 if (m.type == "ready" && opened.IsRunning)
                 {
                     Debug.WriteLine($"first page after {opened.Elapsed.TotalMilliseconds:F1} ms");
@@ -486,7 +920,7 @@ public sealed class MainWindow : Window
                 else if (spine > 0) Load(spine - 1, "rp=end");
                 break;
             case "menu":
-                ShowControls(topBar.Visibility != Visibility.Visible);
+                ShowControls(bottomBar.Visibility != Visibility.Visible);
                 break;
             case "link":
                 if (m.href is not null) Go(m.href);
@@ -494,7 +928,7 @@ public sealed class MainWindow : Window
             case "external":
                 if (m.href is not null && Uri.TryCreate(m.href, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto")
                 {
-                    var answer = await new ContentDialog { Title = "Open this link in your browser?", Content = uri.ToString(), PrimaryButtonText = "Open", CloseButtonText = "Cancel", XamlRoot = Content.XamlRoot }.ShowAsync();
+                    var answer = await new ContentDialog { Title = "Open this link in your browser?", Content = uri.ToString(), PrimaryButtonText = "Open", CloseButtonText = "Cancel", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme }.ShowAsync();
                     if (answer == ContentDialogResult.Primary) await Windows.System.Launcher.LaunchUriAsync(uri);
                 }
                 break;
@@ -502,13 +936,11 @@ public sealed class MainWindow : Window
     }
 }
 
-/// <summary>A book in the list, shown by its file name.</summary>
-public sealed record BookFile(string Path, string Title)
-{
-    public override string ToString() => Title;
-}
-
-public sealed record Position(int Spine, double Progression);
+/// <summary>
+/// Where a book was left: chapter and how far into it, plus what the shelf shows (how far
+/// through the whole book, when it was last read, whether it's finished, the chapter's title).
+/// </summary>
+public sealed record Position(int Spine, double Progression, double Total = 0, long ReadAt = 0, bool Finished = false, string Chapter = "");
 
 /// <summary>Settings, reading positions and sync settings, in a small file on this computer.</summary>
 public sealed class State
@@ -517,6 +949,16 @@ public sealed class State
     public Dictionary<string, Position> Positions { get; set; } = new();
     /// <summary>Where sync goes; the WebDAV password is kept in Windows Credential Locker instead.</summary>
     public SyncSettings Sync { get; set; } = new();
+    /// <summary>The Appearance setting: "auto" (Paper or Night, as Windows is light or dark), "paper", "night", "nordic" or "glass".</summary>
+    public string Appearance { get; set; } = "auto";
+    /// <summary>Whether someone picked the page theme in the reader; until then the look's applies. Unset in older files.</summary>
+    public bool? ThemeChosen { get; set; }
+    /// <summary>The last page theme seen in sync, so only a newly picked one is applied.</summary>
+    public string? SyncedTheme { get; set; }
+
+    /// <summary>Older files have no ThemeChosen: a theme other than the old default counts as picked.</summary>
+    [JsonIgnore]
+    public bool ThemeIsChosen => ThemeChosen ?? Settings.Theme != Theme.Paper;
 
     private static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UntitledReader", "state.json");
 

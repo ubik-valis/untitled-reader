@@ -46,6 +46,10 @@ internal sealed class SyncManager : IDisposable
 
     public bool IsOn => state.Sync.Mode != SyncMode.Off;
     public bool IsRunning => running;
+    /// <summary>The last sync's outcome since the app started, or null.</summary>
+    public SyncResult? Last => last;
+    /// <summary>When the last successful sync finished, or null.</summary>
+    public DateTime? LastSynced => last is { Ok: true } ? lastSuccess : null;
 
     /// <summary>The sync state, opened when first needed while sync is on.</summary>
     private CoreSync? Session

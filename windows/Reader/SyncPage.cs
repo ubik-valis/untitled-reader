@@ -1,7 +1,9 @@
+using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media;
 using Windows.Storage.Pickers;
 
 namespace UntitledReader;
@@ -33,24 +35,49 @@ internal sealed class SyncPage : Grid
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
     private string chosenFolder = "";
 
-    public SyncPage(Window window, State state, SyncManager sync, Action back)
+    public SyncPage(Window window, State state, SyncManager sync, Palette look, Action back)
     {
         this.window = window;
         this.state = state;
         this.sync = sync;
+        // The look's colours (design/STYLE.md, "Look: Paper & Shelf").
+        look.Apply(this);
+        Background = Palette.Brush(look.Surface);
 
-        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(16) };
-        var backButton = new Button { Content = "‹", FontSize = 18, MinWidth = 44 };
+        var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(20, 16, 20, 8) };
+        var backButton = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE72B", FontSize = 16 },
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            Foreground = Palette.Brush(look.Text),
+            MinWidth = 44,
+            MinHeight = 44,
+            CornerRadius = new CornerRadius(Palette.ControlRadius),
+        };
         AutomationProperties.SetName(backButton, "Library");
+        ToolTipService.SetToolTip(backButton, "Library");
         backButton.Click += (_, _) => back();
+        look.Focus(backButton);
         header.Children.Add(backButton);
-        header.Children.Add(new TextBlock { Text = "Sync", FontSize = 28, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        var title = new TextBlock
+        {
+            Text = "Sync",
+            FontFamily = Palette.Serif,
+            FontSize = 30,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = Palette.Brush(look.Text),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        AutomationProperties.SetHeadingLevel(title, AutomationHeadingLevel.Level1);
+        header.Children.Add(title);
 
-        var body = new StackPanel { Spacing = 16, Padding = new Thickness(24, 0, 24, 24), MaxWidth = 600, HorizontalAlignment = HorizontalAlignment.Left };
+        var body = new StackPanel { Spacing = 16, Padding = new Thickness(32, 8, 32, 32), MaxWidth = 640, HorizontalAlignment = HorizontalAlignment.Left };
         body.Children.Add(new TextBlock
         {
             Text = "Syncs your reading positions and theme between your devices through storage you choose. Books are not copied.",
             TextWrapping = TextWrapping.Wrap,
+            Foreground = Palette.Brush(look.Secondary),
         });
 
         var modes = new StackPanel { Spacing = 4 };
@@ -60,9 +87,9 @@ internal sealed class SyncPage : Grid
         modes.Children.Add(webDav);
         body.Children.Add(modes);
 
-        folderPanel.Children.Add(new TextBlock { Text = "A folder that a cloud app keeps in sync, like OneDrive, Dropbox, Nextcloud or Syncthing.", TextWrapping = TextWrapping.Wrap });
+        folderPanel.Children.Add(new TextBlock { Text = "A folder that a cloud app keeps in sync, like OneDrive, Dropbox, Nextcloud or Syncthing.", TextWrapping = TextWrapping.Wrap, Foreground = Palette.Brush(look.Secondary) });
         folderPanel.Children.Add(folderPath);
-        var choose = new Button { Content = "Choose Folder…" };
+        var choose = new Button { Content = "Choose Folder…", CornerRadius = new CornerRadius(Palette.ControlRadius) };
         choose.Click += async (_, _) => await ChooseFolderAsync();
         folderPanel.Children.Add(choose);
         body.Children.Add(folderPanel);
@@ -70,11 +97,13 @@ internal sealed class SyncPage : Grid
         webDavPanel.Children.Add(address);
         webDavPanel.Children.Add(user);
         webDavPanel.Children.Add(password);
-        webDavPanel.Children.Add(new TextBlock { Text = "For Nextcloud, create an app password under Settings → Security.", TextWrapping = TextWrapping.Wrap });
+        webDavPanel.Children.Add(new TextBlock { Text = "For Nextcloud, create an app password under Settings → Security.", TextWrapping = TextWrapping.Wrap, Foreground = Palette.Brush(look.Secondary) });
         body.Children.Add(webDavPanel);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         connect.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
+        connect.CornerRadius = syncNow.CornerRadius = new CornerRadius(Palette.ControlRadius);
+        foreach (var box in new Control[] { address, user, password }) box.CornerRadius = new CornerRadius(Palette.ControlRadius);
         connect.Click += (_, _) => Connect();
         syncNow.Click += (_, _) => sync.Run(user: true);
         buttons.Children.Add(connect);
@@ -97,6 +126,9 @@ internal sealed class SyncPage : Grid
         webDav.Checked += (_, _) => ModeChosen();
         sync.Changed += ShowStatus;
     }
+
+    /// <summary>Stops following sync's status; call when the window replaces this screen.</summary>
+    public void Detach() => sync.Changed -= ShowStatus;
 
     /// <summary>Shows the saved settings; call when the screen opens.</summary>
     public void Refresh()

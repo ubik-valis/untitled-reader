@@ -31,6 +31,7 @@ internal static partial class Native
     [LibraryImport(Lib, EntryPoint = "rc_book_status_json")]
     internal static partial IntPtr StatusJson(IntPtr book, uint spineIndex, long page, long pages, double progression);
     [LibraryImport(Lib, EntryPoint = "rc_themes_json")] internal static partial IntPtr ThemesJson();
+    [LibraryImport(Lib, EntryPoint = "rc_looks_json")] internal static partial IntPtr LooksJson();
     [LibraryImport(Lib, EntryPoint = "rc_bytes_free")] internal static partial void BytesFree(RcBytes bytes);
     [LibraryImport(Lib, EntryPoint = "rc_string_free")] internal static partial void StringFree(IntPtr s);
 }
@@ -47,6 +48,10 @@ public sealed class CoreBook : IDisposable
     public string Title { get; }
     /// <summary>The book's own identifier (ISBN, UUID, …); empty when it has none. Names its position for sync.</summary>
     public string Identifier { get; }
+    /// <summary>The book's authors, in order; may be empty.</summary>
+    public IReadOnlyList<string> Authors { get; }
+    /// <summary>The cover picture's path inside the book (for <see cref="Resource"/>), or null when it has none.</summary>
+    public string? Cover { get; }
     public IReadOnlyList<string> Spine { get; }
     public IReadOnlyList<TocEntry> Toc { get; }
 
@@ -60,6 +65,10 @@ public sealed class CoreBook : IDisposable
         var root = doc.RootElement;
         Title = root.TryGetProperty("title", out var t) ? t.GetString() ?? "" : "";
         Identifier = root.TryGetProperty("identifier", out var id) ? id.GetString() ?? "" : "";
+        Authors = root.TryGetProperty("authors", out var authors) && authors.ValueKind == JsonValueKind.Array
+            ? authors.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList()
+            : [];
+        Cover = root.TryGetProperty("cover", out var coverJson) && coverJson.ValueKind == JsonValueKind.String && coverJson.GetString() is { Length: > 0 } cover ? cover : null;
         Spine = root.GetProperty("spine").EnumerateArray().Select(s => s.GetProperty("href").GetString() ?? "").ToList();
         var toc = new List<TocEntry>();
         void Walk(JsonElement list, int depth)
@@ -133,7 +142,8 @@ public sealed class CoreBook : IDisposable
     }
 }
 
-public enum Theme { Paper, Sepia, Night }
+// Stored as numbers in the state file: only ever add at the end.
+public enum Theme { Paper, Sepia, Night, Nordic }
 
 /// <summary>How pages look; the same keys and limits as core/src/settings.rs.</summary>
 public sealed record ReadingSettings(int FontSize = 19, Theme Theme = Theme.Paper)
@@ -166,7 +176,52 @@ public sealed record ThemeStyle(string Key, string Label, string Background, str
     /// <summary>"#rrggbb" as red, green, blue.</summary>
     public static (byte R, byte G, byte B) Rgb(string hex)
     {
-        var v = Convert.ToUInt32(hex.TrimStart('#'), 16);
-        return ((byte)(v >> 16), (byte)(v >> 8), (byte)v);
+        var (r, g, b, _) = Rgba(hex);
+        return (r, g, b);
     }
+
+    /// <summary>"#rrggbb" or "#rrggbbaa" (alpha last) as red, green, blue, alpha.</summary>
+    public static (byte R, byte G, byte B, byte A) Rgba(string hex)
+    {
+        var h = hex.TrimStart('#');
+        var v = Convert.ToUInt32(h.Length >= 6 ? h[..6] : h, 16);
+        var a = h.Length == 8 ? Convert.ToByte(h[6..8], 16) : (byte)255;
+        return ((byte)(v >> 16), (byte)(v >> 8), (byte)v, a);
+    }
+
+    public static Theme? FromKey(string? key) =>
+        Enum.GetValues<Theme>().Where(t => t.ToString().ToLowerInvariant() == key).Select(t => (Theme?)t).FirstOrDefault();
+}
+
+/// <summary>
+/// One of the app's looks around the page ("Paper &amp; Shelf": Paper, Night, Nordic, Glass), from
+/// the core's rc_looks_json, so every platform uses the same colours (design/STYLE.md).
+/// Colours are "#rrggbb", or "#rrggbbaa" for Glass's see-through surfaces.
+/// </summary>
+public sealed record LookStyle(
+    string Key, string Label, bool Dark, bool Glass, Theme Page,
+    string Background, string Surface, string SurfaceRaised, string Selected, string Text, string Secondary,
+    string Accent, string OnAccent, string Separator, string Track, string Positive)
+{
+    public static readonly IReadOnlyList<LookStyle> All = Load();
+
+    private static List<LookStyle> Load()
+    {
+        var p = Native.LooksJson();
+        if (p == IntPtr.Zero) return [];
+        try
+        {
+            using var doc = JsonDocument.Parse(Marshal.PtrToStringUTF8(p) ?? "[]");
+            string S(JsonElement e, string name) => e.GetProperty(name).GetString()!;
+            return doc.RootElement.EnumerateArray().Select(e => new LookStyle(
+                S(e, "key"), S(e, "label"), e.GetProperty("dark").GetBoolean(), e.GetProperty("glass").GetBoolean(),
+                ThemeStyle.FromKey(S(e, "page")) ?? Theme.Sepia,
+                S(e, "background"), S(e, "surface"), S(e, "surfaceRaised"), S(e, "selected"), S(e, "text"), S(e, "secondary"),
+                S(e, "accent"), S(e, "onAccent"), S(e, "separator"), S(e, "track"), S(e, "positive"))).ToList();
+        }
+        finally { Native.StringFree(p); }
+    }
+
+    /// <summary>The look with this key ("paper", "night", "nordic", "glass"); Paper if unknown.</summary>
+    public static LookStyle Of(string key) => All.FirstOrDefault(l => l.Key == key) ?? All.First(l => l.Key == "paper");
 }
