@@ -52,6 +52,8 @@ class ReaderActivity : Activity(), Sync.Listener {
     private var bookId = ""
     private var positionKey = ""
     private var spine = 0
+    // Reached by the reader (link, contents, next chapter), not by opening: counts as reading.
+    private var movedThere = false
     private var page = 0
     private var pages = 1
     private var progression = 0.0
@@ -152,6 +154,7 @@ class ReaderActivity : Activity(), Sync.Listener {
             val own = saved?.getOrNull(0)?.toIntOrNull()?.let { it to (saved?.getOrNull(1)?.toDoubleOrNull() ?: 0.0) }
             val (startSpine, startProgression) = Sync.parsePosition(synced) ?: own ?: (0 to 0.0)
             load(startSpine.coerceIn(0, book.spine.size - 1), "rp=$startProgression")
+            movedThere = false
         }
     }
 
@@ -337,6 +340,7 @@ class ReaderActivity : Activity(), Sync.Listener {
     private fun load(index: Int, fragment: String) {
         if (index !in book.spine.indices) return
         spine = index
+        movedThere = true
         web.loadUrl("${Book.ORIGIN}/${Uri.encode(book.spine[index], "/")}#$fragment")
     }
 
@@ -380,7 +384,7 @@ class ReaderActivity : Activity(), Sync.Listener {
                     .putBoolean("finished.$bookId", spine == book.spine.size - 1 && page >= pages - 1)
                     .apply()
                 // Only a real page change goes to the other devices, not opening the book.
-                if (m.optString("type") == "page") Sync.set(positionKey, Sync.positionValue(spine, progression))
+                if (m.optString("type") == "page" || movedThere) Sync.set(positionKey, Sync.positionValue(spine, progression))
                 updateFooter()
                 if (m.optString("type") == "ready") annotations("""{"op":"list"}""")
                 if (!firstPageLogged && m.optString("type") == "ready") {

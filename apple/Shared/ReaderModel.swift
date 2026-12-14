@@ -14,6 +14,9 @@ final class ReaderModel {
     @ObservationIgnored private(set) lazy var webView: WKWebView = WebViewFactory.make(for: self)
 
     private(set) var spine = 0
+    /// The chapter on screen was reached by the reader (link, contents, next chapter), not by
+    /// opening the book: its first page counts as reading and goes to the other devices.
+    private var movedThere = false
     private(set) var page = 0
     private(set) var pages = 1
     private(set) var progression = 0.0
@@ -62,11 +65,13 @@ final class ReaderModel {
         let saved = synced.map { Positions.Saved(spine: $0.spine, progression: $0.progression) } ?? Positions.position(for: bookID)
         let index = min(max(0, saved?.spine ?? 0), book.info.spine.count - 1)
         load(spine: index, fragment: "rp=\(saved?.progression ?? 0)")
+        movedThere = false
     }
 
     func load(spine index: Int, fragment: String) {
         guard book.info.spine.indices.contains(index) else { return }
         spine = index
+        movedThere = true
         let href = book.info.spine[index].href
         let escaped = href.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? href
         guard let url = URL(string: "\(CoreBook.origin)/\(escaped)#\(fragment)") else { return }
@@ -109,7 +114,7 @@ final class ReaderModel {
             Positions.save(spine: spine, progression: progression, for: bookID)
             // Only turning pages counts as reading: "ready" repeats where the book opened, and
             // stamping that as new could override a newer position from another device.
-            if m.type == "page" {
+            if m.type == "page" || movedThere {
                 SyncManager.shared.positionChanged(key: syncKey, spine: spine, progression: progression)
             }
             if m.type == "ready" { annotations(#"{"op":"list"}"#) }

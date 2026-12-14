@@ -41,6 +41,8 @@ struct Reader {
     state: State,
     /// The open book's sync key ([`book_key`]).
     sync_key: String,
+    /// Reached by the reader (link, contents, next chapter), not by opening: counts as reading.
+    moved_there: bool,
     sync: SyncRun,
     /// The look on screen, from the Appearance setting and the desktop.
     look: Look,
@@ -252,6 +254,7 @@ fn build(app: &gtk::Application) {
             progression: 0.0,
             state: State::load(),
             sync_key: String::new(),
+            moved_there: false,
             sync: SyncRun::default(),
             look: Look::Paper,
             desktop: appearance::Desktop::default(),
@@ -538,6 +541,7 @@ fn open_book(shared: &Shared, path: &Path) {
         appearance::apply(shared);
     }
     load(shared, spine.min(book.meta.spine.len().saturating_sub(1)), &format!("rp={progression}"));
+    shared.1.borrow_mut().moved_there = false;
     eprintln!("opened in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
 }
 
@@ -570,6 +574,7 @@ fn load(shared: &Shared, index: usize, fragment: &str) {
         let Some(book) = r.book.clone() else { return };
         let Some(item) = book.meta.spine.get(index) else { return };
         r.spine = index;
+        r.moved_there = true;
         r.panel_open = false;
         item.href.split('/').map(|p| glib::Uri::escape_string(p, None, false).to_string()).collect::<Vec<_>>().join("/")
     };
@@ -662,7 +667,9 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
                 r.progression = m.progression.unwrap_or(0.0);
                 let (id, spine, p) = (r.book_id.clone(), r.spine, r.progression);
                 r.state.positions.insert(id, (spine, p));
-                if r.sync.session.is_some() && !r.sync_key.is_empty() {
+                // Opening repeats where the book opened; only reading (turning pages or moving to a
+                // chapter) is stamped, so it can't override a newer place from another device.
+                if r.sync.session.is_some() && !r.sync_key.is_empty() && (m.kind == "page" || r.moved_there) {
                     let key = r.sync_key.clone();
                     record_in(&mut r.sync, &key, &position_value(spine as u32, p));
                 }

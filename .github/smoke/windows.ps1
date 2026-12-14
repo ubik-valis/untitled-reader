@@ -172,7 +172,7 @@ Press 'Contents' 731 24; Shot 'contents'
 # colour (found by its accessible name inside the page), bookmark the page, open the notes list.
 # Double-click a word on the first line (selects it), then widen the selection by dragging.
 [W]::DoubleClick(240, 95); Start-Sleep 1; Shot 'selection-bar'
-Press 'Yellow highlight' 0 0; Shot 'highlighted'
+Press 'Yellow highlight' 145 138; Shot 'highlighted'
 [W]::Click(450, 380); Start-Sleep 1
 Press 'Bookmark page'; Shot 'bookmarked'
 Press 'Notes and highlights'; Shot 'notes-list' 3

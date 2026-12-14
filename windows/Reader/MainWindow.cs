@@ -71,6 +71,8 @@ public sealed class MainWindow : Window
     private CoreBook? book;
     private string bookId = "";
     private int spine, page, pages = 1;
+    // Reached by the reader (link, contents, next chapter), not by opening: counts as reading.
+    private bool movedThere;
     private double progression;
     private bool webReady;
     // The page's note editor or notes list is open: keys belong to the page then.
@@ -700,6 +702,7 @@ public sealed class MainWindow : Window
             (savedSpine, savedProgression) = (syncedSpine, syncedProgression);
         if (book is null) return;
         Load(Math.Clamp(savedSpine, 0, book.Spine.Count - 1), $"rp={savedProgression.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+        movedThere = false;
         web.Focus(FocusState.Programmatic);
     }
 
@@ -778,6 +781,7 @@ public sealed class MainWindow : Window
     {
         if (book is null || index < 0 || index >= book.Spine.Count) return;
         spine = index;
+        movedThere = true;
         var href = string.Join('/', book.Spine[index].Split('/').Select(Uri.EscapeDataString));
         web.CoreWebView2.Navigate($"{CoreBook.Origin}/{href}#{fragment}");
     }
@@ -956,7 +960,9 @@ public sealed class MainWindow : Window
                 state.Positions[bookId] = new Position(spine, progression, book.TotalProgression(spine, progression),
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), finished, chapterText.Text);
                 state.Save();
-                sync.Set(syncKey, CoreSync.PositionValue(spine, progression));
+                // Opening the book repeats where it opened; stamping that as new could override a
+                // newer place from another device. Turning pages or moving to a chapter counts.
+                if (m.type == "page" || movedThere) sync.Set(syncKey, CoreSync.PositionValue(spine, progression));
                 if (m.type == "ready" && opened.IsRunning)
                 {
                     Debug.WriteLine($"first page after {opened.Elapsed.TotalMilliseconds:F1} ms");
