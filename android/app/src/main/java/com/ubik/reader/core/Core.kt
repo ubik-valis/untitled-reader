@@ -58,6 +58,10 @@ object Core {
     /** After "libraryChanged": sync with the folder as it is. */
     external fun syncJoinLibrary(handle: Long)
 
+    /** Device list: this device's kind ("Android phone"), never its own name; and the list as JSON. */
+    external fun syncNameDevice(handle: Long, kind: String, nowMs: Long)
+    external fun syncDevices(handle: Long, nowMs: Long): String?
+
     /** The position key for a book: its own identifier, else its file name. */
     external fun syncBookKey(identifier: String, fileName: String): String?
 

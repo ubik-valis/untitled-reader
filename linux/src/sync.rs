@@ -52,6 +52,8 @@ pub fn now() -> u64 {
 
 /// Blocks: run it off the main thread.
 pub fn run(job: Job) -> Done {
+    // For the other devices' lists: the kind of device only, never the computer's own name.
+    job.session.name_device("Linux PC", now());
     if job.join_library {
         job.session.join_library();
     }

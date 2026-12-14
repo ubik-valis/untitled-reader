@@ -95,6 +95,22 @@ impl Journal {
     }
 }
 
+/// Keys `device/<id>` hold each device's kind, for the device list.
+pub const DEVICE_PREFIX: &str = "device/";
+const DEVICE_NAME_MAX: usize = 40;
+
+/// "Just now", "5 min ago", "3 h ago", "Yesterday", "4 days ago" (times in milliseconds).
+pub fn ago(now: u64, then: u64) -> String {
+    let min = now.saturating_sub(then) / 60_000;
+    match min {
+        0 => "Just now".into(),
+        1..=59 => format!("{min} min ago"),
+        60..=1439 => format!("{} h ago", min / 60),
+        1440..=2879 => "Yesterday".into(),
+        _ => format!("{} days ago", min / 1440),
+    }
+}
+
 pub struct Session {
     path: PathBuf,
     replica: Mutex<Replica>,
@@ -276,6 +292,52 @@ impl Session {
         out
     }
 
+    /// Names this device for the others' device lists: its kind only ("iPhone", "Mac",
+    /// "Windows PC"), never the person's own device name. Written only when it changes.
+    pub fn name_device(&self, kind: &str, now: u64) {
+        let kind: String = kind.chars().filter(|c| !c.is_control()).take(DEVICE_NAME_MAX).collect();
+        let key = format!("{DEVICE_PREFIX}{}", self.device());
+        if !kind.trim().is_empty() && self.get(&key).as_deref() != Some(kind.as_str()) {
+            self.set(&key, Some(&kind), now);
+        }
+    }
+
+    /// The devices sharing this library, this one first, then the most recently active:
+    /// `[{"name":"Mac","last":1765700000000,"ago":"2 h ago","self":false},…]`. `last` is the
+    /// newest change a device made (a page turn, a highlight), as far as this device has synced.
+    pub fn devices_json(&self, now: u64) -> String {
+        let me = self.device();
+        let (authors, names) = {
+            let r = self.lock();
+            (r.authors(), r.values_with_prefix(DEVICE_PREFIX))
+        };
+        let mut list: Vec<(bool, u64, String)> = authors
+            .into_iter()
+            .map(|(device, last)| {
+                let name = names
+                    .get(&format!("{DEVICE_PREFIX}{device}"))
+                    .map(|n| n.chars().filter(|c| !c.is_control()).take(DEVICE_NAME_MAX).collect::<String>())
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| "Another device".into());
+                (device == me, last, name)
+            })
+            .collect();
+        list.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+        let mut out = String::from("[");
+        for (i, (mine, last, name)) in list.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"name\":");
+            out.push_str(&crate::json::quote(name));
+            out.push_str(&format!(",\"last\":{last},\"ago\":"));
+            out.push_str(&crate::json::quote(&ago(now, *last)));
+            out.push_str(&format!(",\"self\":{mine}}}"));
+        }
+        out.push(']');
+        out
+    }
+
     /// Sync with `store`, then tidy up this device's files now and then. Blocks: call it off the
     /// main thread.
     pub fn run(&self, store: &dyn Store, now: u64) -> Outcome {
@@ -393,6 +455,44 @@ mod tests {
         let late = Session::open(d.join("late.txt"), "late").unwrap();
         assert!(matches!(late.run(&store, 50_000), Outcome::Done(_)));
         assert_eq!(late.values().len(), 40, "a device joining later still sees everything");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn each_device_is_listed_with_its_kind_and_last_change() {
+        let d = std::env::temp_dir().join(format!("ur-devices-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let store = FolderStore::new(d.join("cloud"));
+        let min = 60_000;
+        let phone = Session::open(d.join("phone.txt"), "phone").unwrap();
+        let mac = Session::open(d.join("mac.txt"), "mac").unwrap();
+        let old = Session::open(d.join("old.txt"), "old").unwrap();
+        phone.name_device("iPhone", 1_000 * min);
+        phone.set("pos/id:a", Some("1 0.5"), 1_010 * min);
+        mac.name_device("Mac", 900 * min);
+        mac.set("pos/id:a", Some("2 0.5"), 1_100 * min);
+        old.set("pos/id:b", Some("0 0.1"), 10 * min); // an older app: no name
+        for s in [&phone, &mac, &old, &phone] {
+            assert!(s.run(&store, 0).is_done());
+        }
+        // Naming again with the same kind writes nothing.
+        phone.name_device("iPhone", 1_200 * min);
+        assert_eq!(phone.lock().pending(), 0);
+        let Some(crate::json::Value::Arr(items)) = crate::json::parse(&phone.devices_json(1_160 * min)) else { panic!() };
+        let row = |i: usize| (items[i].str("name").unwrap(), items[i].str("ago").unwrap(), items[i].get("self") == Some(&crate::json::Value::Bool(true)));
+        assert_eq!(items.len(), 3);
+        assert_eq!(row(0), ("iPhone", "2 h ago", true));
+        assert_eq!(row(1), ("Mac", "1 h ago", false));
+        assert_eq!(row(2), ("Another device", "19 h ago", false));
+        assert_eq!(ago(3_000 * min, 1_000 * min), "Yesterday");
+        // A kind is plain text, kept short.
+        mac.name_device("Mac\n\"x\"", 1_300 * min);
+        assert_eq!(mac.get("device/mac").as_deref(), Some("Mac\"x\""));
+        mac.name_device(&"y".repeat(500), 1_301 * min);
+        assert_eq!(mac.get("device/mac").unwrap().len(), 40);
+        assert_eq!(ago(10 * min, 20 * min), "Just now");
+        assert_eq!(ago(5 * 1440 * min, 0), "5 days ago");
         let _ = std::fs::remove_dir_all(&d);
     }
 

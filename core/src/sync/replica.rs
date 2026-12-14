@@ -121,6 +121,16 @@ impl Replica {
         self.entries.iter().filter_map(|(k, e)| e.change.value.clone().map(|v| (k.clone(), v))).collect()
     }
 
+    /// Each device that made a value still here, with the time of its newest one (milliseconds).
+    pub fn authors(&self) -> BTreeMap<String, u64> {
+        let mut out = BTreeMap::new();
+        for e in self.entries.values() {
+            let t = out.entry(e.change.hlc.device.clone()).or_insert(0);
+            *t = (*t).max(e.change.hlc.wall);
+        }
+        out
+    }
+
     /// Values whose keys start with `prefix`, by key.
     pub fn values_with_prefix(&self, prefix: &str) -> BTreeMap<String, String> {
         self.entries

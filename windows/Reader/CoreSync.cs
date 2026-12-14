@@ -20,6 +20,9 @@ internal static partial class Native
     [LibraryImport(Lib, EntryPoint = "rc_sync_get", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial IntPtr SyncGet(SyncHandle sync, string key);
     [LibraryImport(Lib, EntryPoint = "rc_sync_join_library")] internal static partial void SyncJoinLibrary(SyncHandle sync);
+    [LibraryImport(Lib, EntryPoint = "rc_sync_name_device", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial void SyncNameDevice(SyncHandle sync, string kind, ulong nowMs);
+    [LibraryImport(Lib, EntryPoint = "rc_sync_devices_json")] internal static partial IntPtr SyncDevicesJson(SyncHandle sync, ulong nowMs);
     [LibraryImport(Lib, EntryPoint = "rc_sync_book_key", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial IntPtr SyncBookKey(string identifier, string fileName);
     [LibraryImport(Lib, EntryPoint = "rc_sync_run_folder", StringMarshalling = StringMarshalling.Utf8)]
@@ -59,6 +62,32 @@ internal sealed class SyncHandle : SafeHandleZeroOrMinusOneIsInvalid
 /// {"ok":true,"read":1,"written":2,"waiting":0,"newerApp":false,"devices":2} or
 /// {"ok":false,"error":"libraryChanged"|"storage"|"address","message":"..."}.
 /// </summary>
+/// <summary>One row of the device list (rc_sync_devices_json).</summary>
+public sealed record SyncDevice(string Name, string Ago, bool IsThis)
+{
+    public static IReadOnlyList<SyncDevice> ParseList(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return [];
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return [];
+            var list = new List<SyncDevice>();
+            foreach (var d in doc.RootElement.EnumerateArray())
+            {
+                string Str(string name) => d.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+                list.Add(new SyncDevice(Str("name"), Str("ago"), d.TryGetProperty("self", out var me) && me.ValueKind == JsonValueKind.True));
+            }
+            return list;
+        }
+        catch (JsonException) { return []; }
+    }
+
+    /// <summary>The other devices, one a line: "Mac · active 2 h ago".</summary>
+    public static string OthersText(IEnumerable<SyncDevice> devices) =>
+        string.Join("\n", devices.Where(d => !d.IsThis).Select(d => $"{d.Name} \u00B7 active {d.Ago.ToLowerInvariant()}"));
+}
+
 public sealed record SyncResult(bool Ok, string Error, string Message, int Read, int Written, int Waiting, bool NewerApp, int Devices)
 {
     public bool LibraryChanged => Error == "libraryChanged";
@@ -236,6 +265,13 @@ public sealed class CoreSync : IDisposable
 
     /// <summary>After "libraryChanged", when the user chooses to sync with the folder as it is now.</summary>
     public void JoinLibrary() => Native.SyncJoinLibrary(handle);
+
+    /// <summary>Names this device for the others' lists by its kind ("Windows PC"), never the
+    /// computer's own name. Writes only when it changes.</summary>
+    public void NameDevice(string kind) => Native.SyncNameDevice(handle, kind, NowMs);
+
+    /// <summary>The devices sharing this library, this one first.</summary>
+    public IReadOnlyList<SyncDevice> Devices() => SyncDevice.ParseList(Take(Native.SyncDevicesJson(handle, NowMs)));
 
     /// <summary>
     /// Highlights, notes and bookmarks (rc_annotations): carries out one {"type":"annotations",…}

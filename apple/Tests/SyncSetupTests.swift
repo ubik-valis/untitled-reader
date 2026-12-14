@@ -76,4 +76,21 @@ import Testing
         #expect(core.checkFolder(store.path).ok)
         #expect(!core.checkFolder(dir.appendingPathComponent("state.txt").path).ok)
     }
+
+    @Test func eachDeviceSeesTheOthersByKind() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let store = dir.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: store, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let mac = try #require(CoreSync(statePath: dir.appendingPathComponent("mac.txt").path, device: UUID().uuidString.lowercased()))
+        let phone = try #require(CoreSync(statePath: dir.appendingPathComponent("phone.txt").path, device: UUID().uuidString.lowercased()))
+        mac.nameDevice("Mac")
+        phone.nameDevice("iPhone")
+        for c in [mac, phone, mac] { #expect(c.runFolder(store.path).ok) }
+        let list = mac.devices()
+        #expect(list.map(\.name) == ["Mac", "iPhone"])
+        #expect(list.map(\.isThis) == [true, false])
+        #expect(list[1].ago == "Just now")
+        #expect(SyncDevice.parse("garbage").isEmpty)
+    }
 }

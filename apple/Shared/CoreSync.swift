@@ -2,6 +2,21 @@ import Foundation
 import ReaderCoreFFI
 
 /// The outcome of a sync, as the core reports it (`docs/SYNC.md`).
+/// One row of the device list (`rc_sync_devices_json`).
+struct SyncDevice: Decodable, Sendable, Equatable, Identifiable {
+    let name: String
+    let last: Double
+    let ago: String
+    let isThis: Bool
+    var id: String { "\(name)|\(last)" }
+
+    enum CodingKeys: String, CodingKey { case name, last, ago, isThis = "self" }
+
+    static func parse(_ json: String) -> [SyncDevice] {
+        (try? JSONDecoder().decode([SyncDevice].self, from: Data(json.utf8))) ?? []
+    }
+}
+
 struct SyncOutcome: Decodable, Sendable {
     let ok: Bool
     var read: Int?
@@ -111,6 +126,17 @@ final class CoreSync: @unchecked Sendable {
         guard let p = rc_annotations(handle, book.coreHandle, key, UInt32(max(0, spine)), message, Self.ms(time)) else { return nil }
         defer { rc_string_free(p) }
         return String(cString: p)
+    }
+
+    /// Names this device for the others' lists by its kind ("iPhone", "Mac"), never the
+    /// person's own device name. Writes only when it changes.
+    func nameDevice(_ kind: String) { rc_sync_name_device(handle, kind, Self.ms(.now)) }
+
+    /// The devices sharing this library, this one first.
+    func devices() -> [SyncDevice] {
+        guard let p = rc_sync_devices_json(handle, Self.ms(.now)) else { return [] }
+        defer { rc_string_free(p) }
+        return SyncDevice.parse(String(cString: p))
     }
 
     func runFolder(_ path: String) -> SyncOutcome {

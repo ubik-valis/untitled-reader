@@ -338,7 +338,8 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
     }
 
     override fun statusChanged(status: Sync.Status) {
-        statusView.text = describe(this, status)
+        val others = if (status.mode == Sync.Mode.WEBDAV) Sync.otherDevices() else ""
+        statusView.text = if (others.isEmpty()) describe(this, status) else describe(this, status) + "\n" + others
         showProblem(status.problem)
         progressView.visibility = if (status.checking || status.running) View.VISIBLE else View.GONE
         syncNow.isEnabled = status.mode == Sync.Mode.WEBDAV && !status.running && !status.checking

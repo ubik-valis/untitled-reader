@@ -359,6 +359,15 @@ object Sync {
     }
 
     /** After "libraryChanged": sync with the folder as it is now. */
+    /** The other devices sharing the library, one a line ("Mac · active 2 h ago"), or "". */
+    fun otherDevices(): String {
+        val h = handle
+        if (h == 0L) return ""
+        val list = try { org.json.JSONArray(Core.syncDevices(h, System.currentTimeMillis()) ?: "[]") } catch (_: org.json.JSONException) { return "" }
+        return (0 until list.length()).map { list.getJSONObject(it) }.filter { !it.optBoolean("self") }
+            .joinToString("\n") { "${it.optString("name")} · active ${it.optString("ago").lowercase()}" }
+    }
+
     fun joinLibrary() {
         libraryChanged = false
         worker.execute {
@@ -405,6 +414,9 @@ object Sync {
         }
         running = true
         notifyStatus()
+        // For the other devices' lists: the kind of device only, never its own name.
+        val tablet = app.resources.configuration.smallestScreenWidthDp >= 600
+        Core.syncNameDevice(h, if (tablet) "Android tablet" else "Android phone", System.currentTimeMillis())
         val json = Core.syncRunWebDav(h, address, user, password, System.currentTimeMillis(), http)
         val r = JSONObject(json ?: """{"ok":false,"message":"Sync failed"}""")
         if (r.optBoolean("ok")) {

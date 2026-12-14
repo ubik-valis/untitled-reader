@@ -1111,7 +1111,11 @@ fn update_sync_dialog(shared: &Shared) {
         r.sync.status.as_str()
     };
     if let Some(label) = r.sync.status_label.as_ref().and_then(|w| w.upgrade()) {
-        label.set_text(status);
+        let devices = match (&r.sync.session, r.state.sync.mode) {
+            (Some(s), mode) if mode != SyncMode::Off => other_devices(&s.devices_json(sync::now())),
+            _ => String::new(),
+        };
+        label.set_text(&if devices.is_empty() { status.to_string() } else { format!("{status}\n{devices}") });
     }
     if let Some(label) = r.sync.keyring_label.as_ref().and_then(|w| w.upgrade()) {
         label.set_visible(r.state.sync.mode == SyncMode::WebDav && r.sync.memory_password.is_some());
@@ -1121,6 +1125,17 @@ fn update_sync_dialog(shared: &Shared) {
     }
     drop(r);
     library::show_sync_status(shared);
+}
+
+/// The other devices sharing the library, one a line: "Mac · active 2 h ago".
+fn other_devices(json: &str) -> String {
+    let Some(reader_core::json::Value::Arr(items)) = reader_core::json::parse(json) else { return String::new() };
+    let lines: Vec<String> = items
+        .iter()
+        .filter(|d| d.get("self") != Some(&reader_core::json::Value::Bool(true)))
+        .filter_map(|d| Some(format!("{} · active {}", d.str("name")?, d.str("ago")?.to_lowercase())))
+        .collect();
+    lines.join("\n")
 }
 
 /// "This folder holds a different library. Sync with it?"
@@ -1182,7 +1197,8 @@ fn plan(shared: &Shared, choice: Choice) -> Result<Plan, String> {
     let mut same_account = false;
     match choice {
         Choice::Folder(folder) => {
-            let folder = folder.ok_or("Choose a folder first.")?;
+            // Never into a folder of books: sync makes its own "Reader" folder there (core setup.rs).
+            let folder = reader_core::sync::setup::sync_folder_in(&folder.ok_or("Choose a folder first.")?);
             let folder = folder.to_str().filter(|f| state::one_line(f)).ok_or("This folder's name can't be used. Choose another folder.")?.to_string();
             new.mode = SyncMode::Folder;
             new.folder = folder;

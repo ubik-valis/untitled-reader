@@ -470,6 +470,30 @@ pub fn find_folders_here() -> Vec<Found> {
 // ---------------------------------------------------------------------------------------------
 // Testing a place before it is saved
 
+/// The folder sync uses for a folder the person picked. Sync never mixes its files with
+/// their own: a sync folder (one with `devices/` in it) is used as it is; a folder holding one
+/// uses that ("Reader" first, the name every app makes at the top of a cloud drive, so all
+/// devices meet there); an empty folder is used as it is; anything else, such as a folder of
+/// books, gets a `Reader` folder inside (made by the connection test).
+pub fn sync_folder_in(picked: &std::path::Path) -> std::path::PathBuf {
+    let is_sync = |p: &std::path::Path| p.join("devices").is_dir();
+    if is_sync(picked) {
+        return picked.to_path_buf();
+    }
+    let mut children: Vec<std::path::PathBuf> = match std::fs::read_dir(picked) {
+        Ok(rd) => rd.flatten().map(|e| e.path()).filter(|p| !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))).collect(),
+        Err(_) => return picked.to_path_buf(),
+    };
+    children.sort();
+    let mut found: Vec<&std::path::PathBuf> = children.iter().filter(|c| is_sync(c)).collect();
+    found.sort_by_key(|c| c.file_name().is_none_or(|n| n != "Reader"));
+    match found.first() {
+        Some(f) => (*f).clone(),
+        None if children.is_empty() => picked.to_path_buf(),
+        None => picked.join("Reader"),
+    }
+}
+
 /// What the connection test found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Check {
@@ -550,5 +574,26 @@ mod tests {
         assert!(preset("hetzner").unwrap().address_for("", "u1/../x").is_err());
         assert_eq!(preset("webdav").unwrap().address_for("nas.local:5006/Reader", "").unwrap(), "https://nas.local:5006/Reader/");
         assert!(presets_json().contains("\"id\":\"magentacloud\""));
+    }
+
+    #[test]
+    fn a_picked_folder_of_books_gets_its_own_sync_folder() {
+        let d = std::env::temp_dir().join(format!("ur-place-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let empty = d.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(sync_folder_in(&empty), empty, "an empty folder is used as it is");
+        let books = d.join("Books");
+        std::fs::create_dir_all(&books).unwrap();
+        std::fs::write(books.join("a.epub"), b"x").unwrap();
+        std::fs::write(books.join(".DS_Store"), b"x").unwrap();
+        assert_eq!(sync_folder_in(&books), books.join("Reader"), "never into a folder of books");
+        std::fs::create_dir_all(books.join("Old Sync/devices")).unwrap();
+        assert_eq!(sync_folder_in(&books), books.join("Old Sync"), "an existing sync folder there is used");
+        std::fs::create_dir_all(books.join("Reader/devices")).unwrap();
+        assert_eq!(sync_folder_in(&books), books.join("Reader"), "Reader wins, so all devices meet");
+        assert_eq!(sync_folder_in(&books.join("Reader")), books.join("Reader"), "a sync folder is used as it is");
+        assert_eq!(sync_folder_in(&d.join("missing")), d.join("missing"));
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

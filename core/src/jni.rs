@@ -269,6 +269,24 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncGet(env: *mut J
     })
 }
 
+/// The device list (crate::sync::Session::name_device, devices_json).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncNameDevice(env: *mut JNIEnv, _: jclass, handle: jlong, kind: jstring, now_ms: jlong) {
+    guard((), || {
+        if let (Some(s), Some(k)) = (unsafe { session(handle) }, unsafe { get_string(env, kind) }) {
+            s.name_device(&k, now_ms.max(0) as u64);
+        }
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncDevices(env: *mut JNIEnv, _: jclass, handle: jlong, now_ms: jlong) -> jstring {
+    guard(ptr::null_mut(), || match unsafe { session(handle) } {
+        Some(s) => unsafe { new_string(env, &s.devices_json(now_ms.max(0) as u64)) },
+        None => ptr::null_mut(),
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncJoinLibrary(_: *mut JNIEnv, _: jclass, handle: jlong) {
     guard((), || {

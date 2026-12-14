@@ -243,10 +243,12 @@ internal sealed class SyncManager : IDisposable
                 // Set up with a books folder before sync made its own folder: use its own folder there.
                 var target = SyncFolderFor(settings.Folder);
                 Directory.CreateDirectory(target);
+                s.NameDevice("Windows PC");
                 result = s.RunFolder(target, CoreSync.NowMs);
             }
             else
             {
+                s.NameDevice("Windows PC");
                 result = s.RunWebDav(settings.Address, settings.User, Passwords.Load(settings.User) ?? "", CoreSync.NowMs);
             }
             if (!result.Ok) return (result, null);
@@ -290,6 +292,9 @@ internal sealed class SyncManager : IDisposable
         last = null;
         Changed?.Invoke();
     }
+
+    /// <summary>The other devices sharing the library, one a line ("Mac · active 2 h ago"), or "".</summary>
+    public string OtherDevices => IsOn && session is not null ? SyncDevice.OthersText(session.Devices()) : "";
 
     /// <summary>"Last synced 14:02 · 2 devices", the error, or the newer-app notice (docs/SYNC.md).</summary>
     public string Status

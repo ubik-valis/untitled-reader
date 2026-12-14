@@ -48,6 +48,32 @@ public class CoreSyncTests
     }
 
     [Fact]
+    public void EachDeviceSeesTheOthersByKind()
+    {
+        var dir = TempFolder();
+        var cloud = Path.Combine(dir, "cloud");
+        Directory.CreateDirectory(cloud);
+        try
+        {
+            using var laptop = Device(dir, "laptop");
+            using var phone = Device(dir, "phone");
+            laptop.NameDevice("Windows PC");
+            phone.NameDevice("Android phone");
+            phone.Set("pos/id:a", "1 0.50000", CoreSync.NowMs);
+            foreach (var d in new[] { laptop, phone, laptop }) Assert.True(d.RunFolder(cloud, CoreSync.NowMs).Ok);
+            var list = laptop.Devices();
+            Assert.Equal(2, list.Count);
+            Assert.Equal(new SyncDevice("Windows PC", "Just now", true), list[0]);
+            Assert.Equal("Android phone \u00B7 active just now", SyncDevice.OthersText(list));
+            Assert.Empty(SyncDevice.ParseList("nonsense"));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void PositionsUseAFullStopInEveryLanguage()
     {
         var before = CultureInfo.CurrentCulture;

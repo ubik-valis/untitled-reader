@@ -43,6 +43,19 @@ final class SyncManager {
     private(set) var folderPath: String?
     private(set) var running = false
     private(set) var status = "Not synced yet"
+    /// The devices sharing the library (Sync settings), this one first.
+    private(set) var devices: [SyncDevice] = []
+
+    /// This device's kind for the others' lists; never its own name.
+    @MainActor static var deviceKind: String {
+        #if os(macOS)
+        "Mac"
+        #else
+        UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+        #endif
+    }
+
+    func refreshDevices() { devices = core?.devices() ?? [] }
     var libraryChanged = false
     /// A sync folder that also holds books, and how many: the library offers to add them.
     var booksFolder: (url: URL, count: Int)?
@@ -459,6 +472,7 @@ final class SyncManager {
             }
             job = { core.runWebDAV(url: url, user: user, password: password) }
         }
+        core.nameDevice(Self.deviceKind)
         running = true
         status = "Syncing…"
         let books = bookFiles()
@@ -471,6 +485,7 @@ final class SyncManager {
 
     private func finished(_ o: SyncOutcome) {
         running = false
+        refreshDevices()
         if o.ok {
             let devices = o.devices ?? 1
             let time = Date.now.formatted(date: .omitted, time: .shortened)
@@ -591,6 +606,22 @@ struct SyncSettingsView: View {
                             .disabled(sync.running || sync.checking)
                     }
                     .listRowBackground(rowBackground)
+
+                    Section {
+                        let others = sync.devices.filter { !$0.isThis }
+                        if others.isEmpty {
+                            Text("No other devices yet. Set up sync on another device with the same place.")
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(others) { d in
+                            LabeledContent(d.name, value: "Active \(d.ago.lowercased())")
+                        }
+                    } header: {
+                        Text("Other Devices")
+                    } footer: {
+                        Text("When each device last turned a page or made a note, as far as this device has synced.")
+                    }
+                    .listRowBackground(rowBackground)
                 }
             }
             .formStyle(.grouped)
@@ -606,6 +637,7 @@ struct SyncSettingsView: View {
                 Button("Turn Off Sync", role: .cancel) { sync.turnOff() }
             }
             .onAppear {
+                sync.refreshDevices()
                 preset = sync.webDAVPreset
                 server = sync.webDAVServer
                 address = sync.webDAVURL

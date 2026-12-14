@@ -87,6 +87,27 @@ pub unsafe extern "C" fn rc_sync_join_library(sync: *const Session) {
     })
 }
 
+/// Names this device for the others' device lists by its kind ("iPhone", "Mac", "Windows PC"),
+/// never the person's own device name. Call once when sync starts; writes only when it changes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_name_device(sync: *const Session, kind: *const c_char, now_ms: u64) {
+    guard((), || {
+        if let (Some(s), Some(k)) = (unsafe { sync.as_ref() }, unsafe { str_in(kind) }) {
+            s.name_device(k, now_ms);
+        }
+    })
+}
+
+/// The devices sharing this library, this one first:
+/// `[{"name":"Mac","last":<ms>,"ago":"2 h ago","self":false},…]`. Free with `rc_string_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_sync_devices_json(sync: *const Session, now_ms: u64) -> *mut c_char {
+    guard(ptr::null_mut(), || match unsafe { sync.as_ref() } {
+        Some(s) => string_out(s.devices_json(now_ms)),
+        None => ptr::null_mut(),
+    })
+}
+
 /// The key for a book's position (`pos/id:…` or `pos/file:…`).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rc_sync_book_key(identifier: *const c_char, file_name: *const c_char) -> *mut c_char {

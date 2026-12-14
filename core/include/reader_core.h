@@ -100,6 +100,11 @@ void rc_sync_import(const RcSync *sync, const char *key, const char *value, uint
 char *rc_sync_get(const RcSync *sync, const char *key);
 /* After "libraryChanged", when the user chooses to sync with the folder as it is now. */
 void rc_sync_join_library(const RcSync *sync);
+/* Device list: name this device by its kind ("iPhone", "Mac"), never the person's own device
+   name; list the devices sharing the library, this one first:
+   [{"name":"Mac","last":<ms>,"ago":"2 h ago","self":false},...]. Free with rc_string_free. */
+void rc_sync_name_device(const RcSync *sync, const char *kind, uint64_t now_ms);
+char *rc_sync_devices_json(const RcSync *sync, uint64_t now_ms);
 /* The key for a book's position. Free with rc_string_free. */
 char *rc_sync_book_key(const char *identifier, const char *file_name);
 /* Sync through a folder on this computer. Free the result with rc_string_free. */

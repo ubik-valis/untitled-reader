@@ -310,7 +310,8 @@ internal sealed class SyncPage : Grid
 
     private void ShowStatus()
     {
-        status.Text = sync.Status;
+        var others = sync.OtherDevices;
+        status.Text = others.Length == 0 ? sync.Status : $"{sync.Status}\n{others}";
         UpdatePanels();
         FrameworkElementAutomationPeer.CreatePeerForElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }

@@ -145,3 +145,9 @@ Newest first. Not legal advice.
 |---|---|---|---|
 | Data on the device | The status line learns a reading speed (words per minute and a count of page turns, e.g. `231.5|12`) from the time between forward page turns, to say "12 min left in chapter". Stored only in the app's own settings on this device; not synced, not sent, no per-book or per-time log. | DSGVO (data minimisation), CLAUDE.md §2 (no dark patterns) | Fine: a single number, needed for the feature. No goals, streaks or nudges on the line. **Owner to decide:** whether the privacy policy lists it next to reading positions (it never leaves the device). |
 | Screen | iPhone/iPad and Android keep the screen on for 10 minutes after each page turn while a book is open, then the usual auto-lock applies; closing the book or leaving the app stops it at once. | CLAUDE.md §2 (healthy design, battery) | Fine. Desktop apps leave the system's display sleep alone. |
+
+## 2026-12-14: Device list in sync settings
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Synced data | Each device writes its kind ("iPhone", "Mac", "Windows PC", "Linux PC", "Android phone") to the person's own sync place (their folder or WebDAV server), so the others can list "Mac · active 2 h ago". Never the device's own name (which often holds a person's name), no model or serial number. The time shown is that of the newest synced change, already in the sync files. | DSGVO (data minimisation), CLAUDE.md §1 (sends data) | Fine: stays in the place the person chose for sync, as the positions do; nothing goes to us or third parties. **Owner to decide:** whether the privacy policy's sync section mentions it. |
