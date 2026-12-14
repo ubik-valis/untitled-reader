@@ -17,6 +17,11 @@ public partial class App : Application
         UnhandledException += (_, e) => CrashLog.Write(e.Exception);
         AppDomain.CurrentDomain.UnhandledException += (_, e) => CrashLog.Write(e.ExceptionObject as Exception);
         TaskScheduler.UnobservedTaskException += (_, e) => CrashLog.Write(e.Exception);
+        // XAML problems that end in a crash inside WinUI itself, where the handlers above never run.
+        DebugSettings.IsXamlResourceReferenceTracingEnabled = true;
+        DebugSettings.IsBindingTracingEnabled = true;
+        DebugSettings.XamlResourceReferenceFailed += (_, e) => CrashLog.Note("XAML resource: " + e.Message);
+        DebugSettings.BindingFailed += (_, e) => CrashLog.Note("XAML binding: " + e.Message);
     }
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -33,12 +38,16 @@ internal static class CrashLog
 
     public static void Write(Exception? e)
     {
-        if (e is null) return;
+        if (e is not null) Note(e.ToString());
+    }
+
+    public static void Note(string text)
+    {
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
             if (File.Exists(FilePath) && new FileInfo(FilePath).Length > 64 * 1024) File.Delete(FilePath);
-            File.AppendAllText(FilePath, $"{DateTime.UtcNow:O} {typeof(App).Assembly.GetName().Version}\n{e}\n\n");
+            File.AppendAllText(FilePath, $"{DateTime.UtcNow:O} {typeof(App).Assembly.GetName().Version}\n{text}\n\n");
         }
         catch
         {

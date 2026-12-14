@@ -103,6 +103,13 @@ jobs:
         run: |
           Start-Process python -ArgumentList "-I scripts/webdav-test-server.py $env:RUNNER_TEMP\dav 8081 smoke smoke-only-password" -WindowStyle Hidden
           Start-Sleep 2
+      - name: Keep crash dumps of the app
+        shell: powershell
+        run: |
+          $k = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\UntitledReader.exe'
+          New-Item -Force $k | Out-Null
+          New-ItemProperty -Force $k -Name DumpFolder -PropertyType ExpandString -Value "$env:RUNNER_TEMP\dumps" | Out-Null
+          New-ItemProperty -Force $k -Name DumpType -PropertyType DWord -Value 2 | Out-Null
       - name: Run and click through
         shell: powershell
         run: |
@@ -115,6 +122,12 @@ jobs:
         run: |
           $log = "$env:LOCALAPPDATA\UntitledReader\crash.log"
           if (Test-Path $log) { Get-Content $log; Copy-Item $log shots\crash.log; Write-Host "::error::The app crashed (see above)" } else { Write-Host "No crash log" }
+          $dump = Get-ChildItem "$env:RUNNER_TEMP\dumps" -Filter *.dmp -ErrorAction SilentlyContinue | Select-Object -First 1
+          $cdb = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Debuggers\x64\cdb.exe" -ErrorAction SilentlyContinue
+          if ($dump -and $cdb) {
+            Write-Host "Crash dump: $($dump.Name)"
+            & $cdb.FullName -z $dump.FullName -c ".symfix; .reload; !analyze -v; .exr -1; kc 30; q" 2>&1 | Select-String -Pattern 'STOWED|EXCEPTION|ERROR_CODE|Error|Message|HRESULT|FAILURE_BUCKET|SYMBOL_NAME|STACK_TEXT|Microsoft_UI_Xaml|UntitledReader' | Select-Object -First 80 | ForEach-Object { $_.Line }
+          } elseif ($dump) { Write-Host "Crash dump found but no debugger on this runner" }
           Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime','Application Error'; StartTime=(Get-Date).AddHours(-1)} -ErrorAction SilentlyContinue | Select-Object -First 5 | ForEach-Object { $_.Message }
       - name: Check what the app synced
         shell: bash
