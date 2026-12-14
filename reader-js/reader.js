@@ -327,18 +327,16 @@
     else post({ type: 'menu' });
   });
 
-  // Where a click turns the page: 1 forward, -1 back, 0 neither (menu). Touch: the outer thirds.
-  // Mouse, with margins wide enough to aim at: only the margins beside the text, so a click or
-  // double-click on the text itself can select words (a desktop habit) instead of turning pages.
-  var pointer = 'touch';
-  document.addEventListener('pointerdown', function (e) { pointer = e.pointerType || 'mouse'; }, true);
+  // Where a click turns the page: 1 forward, -1 back, 0 neither (menu). With margins wide enough
+  // to aim at (desktops, tablets across): only the margins beside the text, so a click or
+  // double-click on the text itself can select words instead of turning pages. Narrow screens:
+  // the outer thirds. Decided by the layout alone: web views don't all say which pointer it was
+  // (WebView2 reported clicks in a test as not coming from a mouse).
   function zone(clientX) {
     var w = viewWidth(), lo = 0.3 * w, hi = 0.7 * w;
-    if (pointer === 'mouse') {
-      var cs = getComputedStyle(root);
-      var left = parseFloat(cs.paddingLeft) || 0, right = parseFloat(cs.paddingRight) || 0;
-      if (left >= 48 && right >= 48) { lo = left; hi = w - right; }
-    }
+    var cs = getComputedStyle(root);
+    var left = parseFloat(cs.paddingLeft) || 0, right = parseFloat(cs.paddingRight) || 0;
+    if (left >= 48 && right >= 48) { lo = left; hi = w - right; }
     var forward = rtl ? clientX < lo : clientX > hi;
     var back = rtl ? clientX > hi : clientX < lo;
     return forward ? 1 : back ? -1 : 0;
