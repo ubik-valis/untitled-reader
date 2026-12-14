@@ -23,6 +23,9 @@ object Core {
     /** The status line as JSON {"chapter":…,"status":"Page 4 of 54 · 27%"}; [page] counts from 0. */
     external fun statusJson(handle: Long, spineIndex: Int, page: Int, pages: Int, progression: Double): String?
 
+    /** Searches the whole book: JSON for the page's reader.searchResults. Blocks: call it off the main thread. */
+    external fun search(handle: Long, query: String): String?
+
     /** All themes with their names and colours, as JSON (design/STYLE.md). */
     external fun themesJson(): String?
 

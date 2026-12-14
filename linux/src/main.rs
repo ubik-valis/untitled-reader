@@ -33,7 +33,8 @@ const SCHEME: &str = "readerbook";
 const ORIGIN: &str = "readerbook://book";
 
 struct Reader {
-    book: Option<Rc<Book>>,
+    /// Shared with worker threads (search), so an Arc.
+    book: Option<Arc<Book>>,
     book_id: String,
     spine: usize,
     page: i64,
@@ -252,7 +253,10 @@ fn build(app: &gtk::Application) {
     let contents = button("view-list-symbolic", "Contents");
     let notes = button("accessories-text-editor-symbolic", "Notes and highlights");
     let bookmark = button("bookmark-new-symbolic", "Bookmark page");
+    let find = button("edit-find-symbolic", "Search in book");
+    find.set_tooltip_text(Some("Search in book (Ctrl+F)"));
     let reader_end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    reader_end.append(&find);
     reader_end.append(&bookmark);
     reader_end.append(&notes);
     reader_end.append(&contents);
@@ -362,6 +366,11 @@ fn build(app: &gtk::Application) {
     let s = shared.clone();
     notes.connect_clicked(move |_| run_js(&s, "reader.notebook()"));
     let s = shared.clone();
+    find.connect_clicked(move |_| {
+        s.0.web.grab_focus();
+        run_js(&s, "reader.search()");
+    });
+    let s = shared.clone();
     bookmark.connect_clicked(move |_| run_js(&s, "reader.bookmark()"));
     let s = shared.clone();
     sync_button.connect_clicked(move |_| show_sync(&s));
@@ -429,7 +438,19 @@ fn add_actions(app: &gtk::Application, shared: &Shared) {
         ("add-books", Box::new(move |s: &Shared| if in_library(s) { pick_files(s) }), &["<Control>o"]),
         ("add-sample", Box::new(move |s: &Shared| if in_library(s) { add_sample(s) }), &[]),
         ("preferences", Box::new(|s: &Shared| appearance::show_preferences(s)), &["<Control>comma"]),
-        ("search", Box::new(move |s: &Shared| if in_library(s) { s.0.lib.search.grab_focus(); }), &["<Control>f"]),
+        // Ctrl+F: the library's search box, or search in the open book.
+        (
+            "search",
+            Box::new(move |s: &Shared| {
+                if in_library(s) {
+                    s.0.lib.search.grab_focus();
+                } else {
+                    s.0.web.grab_focus();
+                    run_js(s, "reader.search()");
+                }
+            }),
+            &["<Control>f"],
+        ),
     ];
     for (name, run, accels) in actions {
         let action = gio::SimpleAction::new(name, None);
@@ -586,7 +607,7 @@ fn alert(shared: &Shared, title: &str, detail: &str) {
 fn open_book(shared: &Shared, path: &Path) {
     let started = std::time::Instant::now();
     let book = match Book::open_path(&path.to_string_lossy(), ORIGIN) {
-        Ok(b) => Rc::new(b),
+        Ok(b) => Arc::new(b),
         Err(e) => return alert(shared, "Can't open the book", &e.to_string()),
     };
     let id = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -771,6 +792,11 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
             }
         }
         "annotations" => annotations(shared, raw),
+        "search" => {
+            if let Some(q) = m.query.filter(|q| !q.is_empty() && q.chars().count() <= 200) {
+                search(shared, q);
+            }
+        }
         "goto" => {
             let count = shared.1.borrow().book.as_ref().map_or(0, |b| b.meta.spine.len());
             if let Some(spine) = m.spine.and_then(|s| usize::try_from(s).ok()).filter(|&s| s < count) {
@@ -836,6 +862,21 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
 /// Carries out an annotations message from the page script and sends the core's answer back
 /// with `reader.annotations(…)`. They live in the sync session, which is open with sync on or
 /// off (see `open_session`).
+/// Searches the book on a worker thread; the results go to the page if the book is still open.
+fn search(shared: &Shared, query: String) {
+    let Some(book) = shared.1.borrow().book.clone() else { return };
+    let s = shared.clone();
+    glib::spawn_future_local(async move {
+        let worker = book.clone();
+        let Ok(json) = gio::spawn_blocking(move || worker.search_json(&query)).await else { return };
+        let same = s.1.borrow().book.as_ref().is_some_and(|b| Arc::ptr_eq(b, &book));
+        if same {
+            // The answer is JSON, so also a JavaScript expression.
+            run_js(&s, &format!("reader.searchResults({json})"));
+        }
+    });
+}
+
 fn annotations(shared: &Shared, message: &str) {
     let answer = {
         let mut r = shared.1.borrow_mut();

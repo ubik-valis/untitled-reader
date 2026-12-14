@@ -41,6 +41,8 @@ struct PageMessage: Decodable {
     var spine: Int?
     var text: String?
     var open: Bool?
+    /// "search": the words to look for.
+    var query: String?
 }
 
 /// Receives script messages without the web view keeping its owner alive.

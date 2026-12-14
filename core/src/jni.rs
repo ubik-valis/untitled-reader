@@ -173,6 +173,19 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_totalProgression(
     guard(0.0, || unsafe { book(handle) }.map_or(0.0, |b| b.total_progression(spine_index.max(0) as usize, progression)))
 }
 
+/// Searches the whole book: JSON for the page's `reader.searchResults`. Blocks: call it off the
+/// main thread.
+///
+/// # Safety
+/// Called by the JVM with a live book handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_search(env: *mut JNIEnv, _: jclass, handle: jlong, query: jstring) -> jstring {
+    guard(ptr::null_mut(), || match (unsafe { book(handle) }, unsafe { get_string(env, query) }) {
+        (Some(b), Some(q)) => unsafe { new_string(env, &b.search_json(&q)) },
+        _ => ptr::null_mut(),
+    })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_statusJson(
     env: *mut JNIEnv,

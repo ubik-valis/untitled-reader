@@ -209,6 +209,11 @@ class ReaderActivity : Activity(), Sync.Listener {
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(barButton("‹", getString(R.string.library)) { finish() })
             addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(barButton(getString(R.string.search), getString(R.string.search_in_book)) {
+                showControls(false)
+                web.requestFocus()
+                web.evaluateJavascript("reader.search()", null)
+            }.apply { textSize = 15f })
             addView(barButton(getString(R.string.bookmark), getString(R.string.bookmark_page)) {
                 web.evaluateJavascript("reader.bookmark()", null)
             }.apply { textSize = 15f })
@@ -404,6 +409,11 @@ class ReaderActivity : Activity(), Sync.Listener {
             "menu" -> showControls(topBar.visibility != View.VISIBLE)
             "link" -> go(m.optString("href"))
             "annotations" -> annotations(json)
+            "search" -> m.optString("query").takeIf { it.isNotEmpty() && it.length <= 200 }?.let { q ->
+                Sync.search(book, q) { answer ->
+                    if (answer != null && !isDestroyed) web.evaluateJavascript("reader.searchResults($answer)", null)
+                }
+            }
             "goto" -> if (m.has("spine")) load(m.optInt("spine"), "rp=${m.optDouble("progression", 0.0).takeIf { it.isFinite() } ?: 0.0}")
             "copy" -> {
                 val clipboard = getSystemService(ClipboardManager::class.java)

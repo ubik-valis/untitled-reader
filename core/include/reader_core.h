@@ -44,6 +44,10 @@ RcBytes rc_book_resource(const RcBook *book, const char *path);
  * source. Free with rc_bytes_free; empty means failed (rc_last_error). */
 RcBytes rc_epub_from_text(const char *doc, const char *id);
 
+/* Search the whole book: JSON for reader.searchResults ({"query","hits":[...],"more"}).
+ * Slow for long books: call it off the main thread. Free with rc_string_free. */
+char *rc_book_search(const RcBook *book, const char *query);
+
 /* Updates outside app stores: check a release's update.txt (len bytes) and its hex signature
  * against the built-in key. Answers JSON with "status": available (version, url, sha256),
  * current, off (no key in this build) or invalid (message). Free with rc_string_free. */

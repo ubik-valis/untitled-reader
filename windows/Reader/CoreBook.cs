@@ -30,6 +30,8 @@ internal static partial class Native
     internal static partial double TotalProgression(IntPtr book, uint spineIndex, double progression);
     [LibraryImport(Lib, EntryPoint = "rc_book_status_json")]
     internal static partial IntPtr StatusJson(IntPtr book, uint spineIndex, long page, long pages, double progression);
+    [LibraryImport(Lib, EntryPoint = "rc_book_search", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr Search(IntPtr book, string query);
     [LibraryImport(Lib, EntryPoint = "rc_themes_json")] internal static partial IntPtr ThemesJson();
     [LibraryImport(Lib, EntryPoint = "rc_looks_json")] internal static partial IntPtr LooksJson();
     [LibraryImport(Lib, EntryPoint = "rc_bytes_free")] internal static partial void BytesFree(RcBytes bytes);
@@ -117,6 +119,16 @@ public sealed class CoreBook : IDisposable
         Native.TotalProgression(handle, (uint)Math.Max(0, spine), progression);
 
     /// <summary>The chapter's title and the status line ("Page 4 of 54 · 27%"), from the core.</summary>
+    /// <summary>Searches the whole book: JSON for the page's reader.searchResults, or null. Slow for long books: call it off the UI thread.</summary>
+    public string? SearchJson(string query)
+    {
+        if (handle == IntPtr.Zero) return null;
+        var p = Native.Search(handle, query);
+        if (p == IntPtr.Zero) return null;
+        try { return Marshal.PtrToStringUTF8(p); }
+        finally { Native.StringFree(p); }
+    }
+
     public (string Chapter, string Status) Status(int spine, int page, int pages, double progression)
     {
         var p = Native.StatusJson(handle, (uint)Math.Max(0, spine), page, pages, progression);

@@ -23,6 +23,11 @@
           .then(function (r) { return r.text(); })
           .then(function (t) { window.reader.annotations(JSON.parse(t)); });
       }
+      if (m.type === 'search') {
+        fetch('/__test/search', { method: 'POST', body: m.query })
+          .then(function (r) { return r.text(); })
+          .then(function (t) { window.reader.searchResults(JSON.parse(t)); });
+      }
     }
   };
 
@@ -44,6 +49,10 @@
   function clickAt(x, y) {
     var t = document.elementFromPoint(x, y) || document.body;
     t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window }));
+  }
+  function pageOfEl(e) {
+    var r = e.getBoundingClientRect();
+    return Math.floor((r.left + window.scrollX) / window.innerWidth);
   }
   function visible(el) { return !!el && el.style.display !== 'none' && el.getClientRects().length > 0; }
 
@@ -180,6 +189,56 @@
     var list = document.querySelector('.r-panel-list');
     ok(list && /harbour lamp/.test(list.textContent), 'the notes list shows the highlight');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    // Search in the book: the panel asks, the core answers, a result opens its page.
+    window.reader.search();
+    var sp = document.querySelector('.r-panel-search');
+    var box = sp && sp.querySelector('input');
+    ok(box && document.activeElement === box, 'search opens with the cursor in the box');
+    box.value = 'FAR  part of the';
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await until(function () { return sp.querySelectorAll('.r-hit').length > 0; }, 3000);
+    var hits = Array.prototype.slice.call(sp.querySelectorAll('.r-hit'));
+    ok(hits.length === 1, 'one result, matched without regard to case or spacing', hits.length);
+    ok(/1 result\./.test(sp.querySelector('.r-search-status').textContent), 'the count is announced', sp.querySelector('.r-search-status').textContent);
+    ok(hits[0] && /Result 1 of 1, Chapter 1:/.test(hits[0].getAttribute('aria-label')), 'each result names its chapter for screen readers', hits[0] && hits[0].getAttribute('aria-label'));
+    var farPage = pageOfEl(document.getElementById('far'));
+    hits[0].click();
+    ok(!document.querySelector('.r-panel-search'), 'picking a result closes the panel');
+    ok(state().page === farPage && farPage > 0, 'it opens the page with the match', state().page + ' vs ' + farPage);
+    ok(!window.CSS || !CSS.highlights || CSS.highlights.has('reader-found'), 'the match is marked on the page');
+    window.reader.next();
+    ok(!window.CSS || !CSS.highlights || !CSS.highlights.has('reader-found'), 'the mark goes when the page turns');
+    window.reader.search();
+    sp = document.querySelector('.r-panel-search');
+    ok(sp.querySelector('input').value === 'FAR  part of the' && sp.querySelectorAll('.r-hit').length === 1, 'search keeps the last results');
+    box = sp.querySelector('input');
+    box.value = 'chapter two';
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await until(function () { return sp.querySelectorAll('.r-hit').length > 1; }, 3000);
+    var other = Array.prototype.slice.call(sp.querySelectorAll('.r-hit')).filter(function (b) { return /^Result \d+ of \d+, Chapter 2:/.test(b.getAttribute('aria-label')); })[0];
+    ok(!!other, 'results from other chapters are listed under their chapter');
+    msgs.length = 0;
+    if (other) other.click();
+    var go = last('goto');
+    ok(go && go.spine === 1, 'a result in another chapter asks the app to open it', JSON.stringify(go));
+    var waitKey = Object.keys(sessionStorage).filter(function (k) { return k.indexOf('reader-find:') === 0; })[0];
+    ok(waitKey && waitKey.length > 13 && /"hit"/.test(sessionStorage.getItem(waitKey) || ''), 'the result waits for that chapter to open, kept for this book', waitKey);
+    if (waitKey) sessionStorage.removeItem(waitKey);
+    box.value = 'zebra';
+    window.reader.search();
+    sp = document.querySelector('.r-panel-search');
+    box = sp.querySelector('input');
+    box.value = 'xylophone quartz';
+    box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    await until(function () { return /No results/.test(sp.textContent); }, 3000);
+    ok(/No results for/.test(sp.textContent), 'no results says so');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ok(!document.querySelector('.r-panel-search'), 'Escape closes search');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
+    ok(!!document.querySelector('.r-panel-search'), 'Ctrl+F opens search');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    window.reader.goTo(0);
 
     // Performance: turning 200 pages back and forth stays fast.
     var t0 = performance.now();

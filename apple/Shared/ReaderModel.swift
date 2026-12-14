@@ -91,6 +91,21 @@ final class ReaderModel {
         webView.evaluateJavaScript("reader.notebook()")
     }
     func toggleBookmark() { webView.evaluateJavaScript("reader.bookmark()") }
+    func showSearch() {
+        showsControls = false
+        webView.evaluateJavaScript("reader.search()")
+    }
+
+    /// Searches the book off the main thread and hands the results to the page.
+    private func search(_ query: String) {
+        let book = self.book
+        Task.detached(priority: .userInitiated) {
+            guard let json = book.searchJSON(query) else { return }
+            await MainActor.run { [weak self] in
+                self?.webView.evaluateJavaScript("reader.searchResults(\(json))")
+            }
+        }
+    }
 
     /// Passes a highlight or note message to the core and its answer back to the page.
     private func annotations(_ message: String) {
@@ -138,6 +153,8 @@ final class ReaderModel {
             showsControls.toggle()
         case "annotations":
             annotations(raw)
+        case "search":
+            if let q = m.query { search(q) }
         case "goto":
             if let s = m.spine { load(spine: s, fragment: "rp=\(m.progression ?? 0)") }
         case "copy":

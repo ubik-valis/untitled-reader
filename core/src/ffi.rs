@@ -116,6 +116,20 @@ pub unsafe extern "C" fn rc_book_metadata_json(book: *const Book) -> *mut c_char
     })
 }
 
+/// Search the whole book for `query`: JSON for the page script's `reader.searchResults`
+/// (`{"query","hits":[…],"more"}`). Free with rc_string_free. Slow for long books: call it off
+/// the main thread.
+///
+/// # Safety
+/// `book` must be a live handle, `query` a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_book_search(book: *const Book, query: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || match (unsafe { book.as_ref() }, unsafe { str_in(query) }) {
+        (Some(b), Some(q)) => string_out(b.search_json(q)),
+        _ => ptr::null_mut(),
+    })
+}
+
 /// Answer a web view request: the bytes and media type for the URL path `path`.
 /// An empty buffer (null `data`) means "not found"; see `rc_last_error`.
 ///

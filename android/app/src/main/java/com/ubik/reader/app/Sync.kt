@@ -269,6 +269,15 @@ object Sync {
         }
     }
 
+    /** Searches [book] on the reader thread (so it is never closed meanwhile); [done] runs on the main thread. */
+    fun search(book: Book, query: String, done: (String?) -> Unit) {
+        reader.execute {
+            val b = book.coreHandle
+            val answer = if (b == 0L) null else Core.search(b, query)
+            main.post { done(answer) }
+        }
+    }
+
     /** Closes [book] after the annotation calls already queued for it, which still use it. */
     fun closeLater(book: Book) {
         reader.execute { book.close() }

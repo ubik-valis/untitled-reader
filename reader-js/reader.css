@@ -154,7 +154,7 @@ body mark.r-c-orange, .r-ui .r-c-orange { background-color: rgba(255, 152, 0, 0.
   border-color: var(--r-accent, #9a4722);
   color: var(--r-bg, #fff);
 }
-.r-ui button:focus-visible, .r-ui textarea:focus-visible, .r-ui summary:focus-visible {
+.r-ui button:focus-visible, .r-ui textarea:focus-visible, .r-ui input:focus-visible, .r-ui summary:focus-visible {
   outline: 2px solid var(--r-accent, #9a4722);
   outline-offset: 2px;
 }
@@ -214,6 +214,16 @@ body mark.r-c-orange, .r-ui .r-c-orange { background-color: rgba(255, 152, 0, 0.
 .r-gone { display: block; margin-top: 18px; }
 .r-gone summary { cursor: pointer; color: var(--r-quiet, #5a5045); }
 .r-item .r-row { justify-content: flex-start; margin-top: 6px; }
+/* Search: the box, the results (each one button) and the match on the page. */
+.r-text.r-search { min-height: 0; height: 44px; resize: none; }
+.r-hit {
+  display: block; width: 100%; text-align: start; padding: 6px 4px; min-height: 44px;
+  border: 0; border-radius: 6px; background: transparent; color: inherit; cursor: pointer;
+  font-family: Charter, "Iowan Old Style", Georgia, "Noto Serif", serif; font-size: 16px; line-height: 1.45;
+}
+.r-hit:hover { background: color-mix(in srgb, var(--r-fg, #1a1a1a) 7%, transparent); }
+.r-hit-mark { background: color-mix(in srgb, var(--r-accent, #9a4722) 28%, transparent); color: inherit; font-weight: 650; border-radius: 3px; padding: 0 1px; }
+::highlight(reader-found) { background-color: color-mix(in srgb, var(--r-accent, #9a4722) 35%, transparent); color: inherit; text-decoration: underline 2px; }
 
 /* A bookmarked page: a small ribbon in the top corner. */
 .r-ribbon {

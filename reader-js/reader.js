@@ -84,6 +84,7 @@
   }
 
   function show(n, type) {
+    if (type !== 'ready' && n !== page && typeof clearHit === 'function' && !(findHold && Date.now() < findHold)) clearHit();
     page = Math.max(0, Math.min(pages - 1, n));
     var x = page * width;
     window.scrollTo(rtl ? -x : x, 0);
@@ -262,7 +263,8 @@
     if (started) return;
     started = true;
     measure();
-    show(target(location.hash), 'ready');
+    var hit = pendingHit();
+    show(hit >= 0 ? hit : target(location.hash), 'ready');
     arrived();
     // Pictures and fonts that arrive later change the number of pages; follow them, keeping
     // the place. (The body's own size doesn't change when columns are added, so watching it is
@@ -561,6 +563,7 @@
       return;
     }
     if (ui(e.target)) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); search(); return; }
     if (e.key === 'Escape' && bar && bar.style.display !== 'none') { hideBar(); return; }
     if (e.key === 'Backspace' && backBtn && backBtn.style.display !== 'none') { e.preventDefault(); goBack(); return; }
     var k = e.key;
@@ -1069,6 +1072,152 @@
     p.scrollTop = scroll;
   }
 
+  // ---- Search in the book ----
+  // The panel asks the app ({type:"search", query}); the app asks the core, which searches
+  // every chapter, and answers with reader.searchResults(json). A result in this chapter is
+  // shown at once; one in another chapter is kept in sessionStorage while the app loads that
+  // chapter ({type:"goto"}), and the new page opens on it (see start). The match is marked
+  // with the CSS Custom Highlight API where the web view has it.
+  var found = { query: '', hits: [], more: false, asked: '' };
+  // Kept per book: the core names the book in <meta name="reader-book">.
+  var bookMeta = document.querySelector('meta[name="reader-book"]');
+  var LAST_KEY = 'reader-search:' + (bookMeta ? bookMeta.getAttribute('content') : '');
+  // A chapter opened from a result is a new page: the last search comes back with it.
+  try {
+    var kept = JSON.parse(sessionStorage.getItem(LAST_KEY) || 'null');
+    if (kept && typeof kept.query === 'string' && kept.hits) found = { query: kept.query, hits: kept.hits, more: !!kept.more, asked: kept.query };
+  } catch (e) { /* none kept */ }
+  var searchTimer = null;
+  var FIND_KEY = 'reader-find:' + (bookMeta ? bookMeta.getAttribute('content') : '');
+
+  function search() {
+    var p = openPanel('list', 'Search in book');
+    p.className += ' r-panel-search';
+    var head = el('div', 'r-head');
+    head.appendChild(el('h2', 'r-title', 'Search'));
+    head.appendChild(button('Close', 'r-btn r-primary', closePanel));
+    p.appendChild(head);
+    var box = el('input', 'r-text r-search');
+    box.type = 'search';
+    box.setAttribute('aria-label', 'Search in book');
+    box.placeholder = 'Words in this book';
+    box.maxLength = 200;
+    box.value = found.query;
+    box.setAttribute('enterkeyhint', 'search');
+    box.setAttribute('autocomplete', 'off');
+    p.appendChild(box);
+    var status = el('p', 'r-empty r-search-status');
+    status.setAttribute('role', 'status');
+    p.appendChild(status);
+    var list = el('div', 'r-results');
+    p.appendChild(list);
+    var ask = function (now) {
+      clearTimeout(searchTimer);
+      searchTimer = null;
+      var q = box.value.trim();
+      if (q === found.asked && !now) return;
+      if (q.length < 2) {
+        found = { query: q, hits: [], more: false, asked: q };
+        fillResults(p);
+        return;
+      }
+      found.asked = q;
+      status.textContent = 'Searching\u2026';
+      post({ type: 'search', query: q });
+    };
+    box.addEventListener('input', function () {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(function () { ask(false); }, 350);
+    });
+    box.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); ask(true); }
+    });
+    fillResults(p);
+    box.focus();
+    if (box.select) box.select();
+  }
+
+  function fillResults(p) {
+    var status = p.querySelector('.r-search-status');
+    var list = p.querySelector('.r-results');
+    if (!status || !list) return;
+    list.textContent = '';
+    var n = found.hits.length;
+    if (!found.query || found.query.length < 2) status.textContent = 'Type at least two letters.';
+    else if (!n) status.textContent = 'No results for \u201c' + found.query + '\u201d.';
+    else status.textContent = (found.more ? 'More than ' + n + ' results; showing the first ' + n : n + (n === 1 ? ' result' : ' results')) + '.';
+    var chapter = null, ul = null;
+    found.hits.forEach(function (h, i) {
+      if (chapter !== h.spine) {
+        chapter = h.spine;
+        list.appendChild(el('h3', 'r-chapter', h.chapter || ('Chapter ' + (h.spine + 1))));
+        ul = el('ul', 'r-list');
+        list.appendChild(ul);
+      }
+      var li = el('li', 'r-item');
+      var b = el('button', 'r-hit');
+      b.type = 'button';
+      // The core keeps the spaces next to the match, so the three join as the text reads.
+      b.appendChild(document.createTextNode((h.before ? '\u2026' + h.before : '')));
+      b.appendChild(el('mark', 'r-hit-mark', h.quote));
+      b.appendChild(document.createTextNode((h.after ? h.after + '\u2026' : '')));
+      b.setAttribute('aria-label', 'Result ' + (i + 1) + ' of ' + n + ', ' + (h.chapter || 'Chapter ' + (h.spine + 1)) + ': ' + h.before + h.quote + h.after);
+      b.addEventListener('click', function (e) { e.preventDefault(); e.stopPropagation(); goToHit(h); });
+      li.appendChild(b);
+      ul.appendChild(li);
+    });
+  }
+
+  function searchResults(answer) {
+    if (!answer || typeof answer.query !== 'string') return;
+    if (answer.query !== found.asked) return; // an older question; a newer one is on its way
+    found = { query: answer.query, hits: answer.hits || [], more: !!answer.more, asked: answer.query };
+    try { sessionStorage.setItem(LAST_KEY, JSON.stringify(found)); } catch (e) { /* too big or not allowed: not kept */ }
+    if (panel && panel.className.indexOf('r-panel-search') >= 0) fillResults(panel);
+  }
+
+  // Marks the match (without touching the book's text) and returns its page, or -1.
+  function markHit(h) {
+    // The core counts the chapter's text as the page does, so the occurrence nearest to its
+    // place is the one (the words around it are for showing only).
+    var at = locate({ start: h.start, end: h.end, quote: h.quote }, bodyText());
+    if (!at) return -1;
+    var r = rangeAt(at[0], at[1]);
+    if (!r) return -1;
+    try {
+      if (window.CSS && CSS.highlights && window.Highlight) CSS.highlights.set('reader-found', new Highlight(r));
+    } catch (e) { /* no highlight; the page still opens there */ }
+    var rects = r.getClientRects();
+    return rects.length ? pageOfRect(rects[0]) : -1;
+  }
+
+  function clearHit() {
+    try { if (window.CSS && CSS.highlights) CSS.highlights.delete('reader-found'); } catch (e) { /* none */ }
+  }
+
+  function goToHit(h) {
+    closePanel();
+    if (h.spine === ann.spine) {
+      var pg = markHit(h);
+      show(pg >= 0 ? pg : Math.floor(h.progression * pages + 1e-6));
+      markHit(h); // turning to it cleared the mark of the page before
+      return;
+    }
+    try { sessionStorage.setItem(FIND_KEY, JSON.stringify({ hit: h, until: Date.now() + 15000 })); } catch (e) { /* opens near it instead */ }
+    post({ type: 'goto', spine: h.spine, progression: h.progression });
+  }
+
+  // A result picked in another chapter: if this is its chapter, the page to open on.
+  var findHold = 0, findPage = -1;
+  function pendingHit() {
+    var saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(FIND_KEY) || 'null'); sessionStorage.removeItem(FIND_KEY); } catch (e) { saved = null; }
+    if (!saved || !saved.hit || Date.now() > saved.until) return -1;
+    var pg = markHit(saved.hit);
+    if (pg >= 0) { findPage = pg; findHold = Date.now() + 2000; }
+    return pg;
+  }
+
   function annotations(answer) {
     if (!answer || !answer.items) return;
     var openGone = panel && panel.querySelector('details[open]');
@@ -1102,7 +1251,11 @@
     next: next,
     prev: prev,
     restyle: restyle,
-    goTo: function (p) { show(Math.floor(p * pages + 1e-6)); },
+    // A goTo right after opening on a search result (the app restoring the place it asked
+    // for) keeps the result's page.
+    goTo: function (p) { show(findHold && Date.now() < findHold ? findPage : Math.floor(p * pages + 1e-6)); },
+    search: search,
+    searchResults: searchResults,
     annotations: annotations,
     notebook: notebook,
     bookmark: bookmark,

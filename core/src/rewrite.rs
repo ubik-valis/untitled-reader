@@ -114,12 +114,14 @@ fn with_language(text: &str, lang: Option<&str>) -> String {
 /// settings it cached before they changed.
 #[cfg(test)]
 pub fn chapter(text: &str, origin: &str, lang: Option<&str>, settings_version: u64) -> String {
-    chapter_with(text, origin, lang, settings_version, None, None)
+    chapter_with(text, origin, lang, settings_version, None, None, "")
 }
 
 /// As `chapter`, naming the chapters before and after this one in the reading order (paths
 /// from the book's root), so the page can turn into them without reloading.
-pub fn chapter_with(text: &str, origin: &str, lang: Option<&str>, settings_version: u64, prev: Option<&str>, next: Option<&str>) -> String {
+/// `book` names the book (a short hash) in `<meta name="reader-book">`, so what the page keeps
+/// between chapters (the last search) never shows in another book.
+pub fn chapter_with(text: &str, origin: &str, lang: Option<&str>, settings_version: u64, prev: Option<&str>, next: Option<&str>, book: &str) -> String {
     let text = strip_scripts(text);
     // Scripts only from the reader's own folder; nothing from the internet, no plugins,
     // no frames; script may only read the book itself (footnotes in another file).
@@ -134,6 +136,9 @@ pub fn chapter_with(text: &str, origin: &str, lang: Option<&str>, settings_versi
          <link rel=\"stylesheet\" href=\"/__reader/reader.css\"/>",
         escape_attr(&policy)
     );
+    if !book.is_empty() {
+        head.push_str(&format!("<meta name=\"reader-book\" content=\"{}\"/>", escape_attr(book)));
+    }
     for (name, path) in [("reader-prev", prev), ("reader-next", next)] {
         if let Some(path) = path {
             let url: String = path.split('/').map(percent_path).collect::<Vec<_>>().join("/");
@@ -252,10 +257,11 @@ evil()</script ></body></html>"#;
 
     #[test]
     fn chapters_name_their_neighbours_for_turning_without_reloading() {
-        let out = chapter_with("<html><head></head><body/></html>", ORIGIN, None, 0, Some("OEBPS/a b.xhtml"), Some("OEBPS/\"x\".xhtml"));
+        let out = chapter_with("<html><head></head><body/></html>", ORIGIN, None, 0, Some("OEBPS/a b.xhtml"), Some("OEBPS/\"x\".xhtml"), "");
         assert!(out.contains(r#"<meta name="reader-prev" content="/OEBPS/a%20b.xhtml"/>"#), "{out}");
         assert!(out.contains(r#"<meta name="reader-next" content="/OEBPS/%22x%22.xhtml"/>"#), "{out}");
-        let first = chapter_with("<html><head></head><body/></html>", ORIGIN, None, 0, None, Some("n.xhtml"));
+        let first = chapter_with("<html><head></head><body/></html>", ORIGIN, None, 0, None, Some("n.xhtml"), "b1");
+        assert!(first.contains("<meta name=\"reader-book\" content=\"b1\"/>"));
         assert!(!first.contains("reader-prev") && first.contains("reader-next"));
     }
 }

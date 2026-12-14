@@ -900,6 +900,9 @@ public sealed class MainWindow : Window
         row.Children.Add(themeGroup);
         row.Children.Add(BarButton("A+", "Larger text", () => ChangeSize(state.Settings.FontSize + 1)));
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE76C", FontSize = 14 }, "Next page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.next()")));
+        var searchButton = BarButton(new FontIcon { Glyph = "\uE721", FontSize = 16 }, "Search in book (Ctrl+F)", ShowSearch);
+        searchButton.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.F, Modifiers = Windows.System.VirtualKeyModifiers.Control });
+        row.Children.Add(searchButton);
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE8A4", FontSize = 16 }, "Bookmark page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.bookmark()")));
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE70B", FontSize = 16 }, "Notes and highlights", () =>
         {
@@ -989,7 +992,7 @@ public sealed class MainWindow : Window
         var closing = book;
         book = null;
         if (closing is null) return;
-        _ = sync.AnnotationsDone.ContinueWith(_ => closing.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        _ = Task.WhenAll(sync.AnnotationsDone, searching).ContinueWith(_ => closing.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
     private async Task EnsureWebAsync()
@@ -1190,7 +1193,31 @@ public sealed class MainWindow : Window
     }
 
     private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href,
-        int? spine, string? text, bool? open, bool? swapped);
+        int? spine, string? text, bool? open, bool? swapped, string? query = null);
+
+    // ---- Search in the book: the page draws the panel; the core searches ----
+
+    private Task searching = Task.CompletedTask;
+
+    private void ShowSearch()
+    {
+        ShowControls(false);
+        _ = web.CoreWebView2?.ExecuteScriptAsync("reader.search()");
+        web.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>Searches off the UI thread and hands the results to the page, unless another book opened meanwhile.</summary>
+    private async void Search(string query)
+    {
+        if (book is not { } shownBook) return;
+        var task = Task.Run(() => shownBook.SearchJson(query));
+        searching = task;
+        string? json;
+        try { json = await task; } catch (Exception) { return; }
+        if (json is null || book != shownBook || !webReady) return;
+        try { await web.CoreWebView2.ExecuteScriptAsync("reader.searchResults(" + json + ")"); }
+        catch (Exception) { }
+    }
 
     /// <summary>Messages from the page script; see reader-js/reader.js.</summary>
     private async void Handle(string json)
@@ -1254,6 +1281,9 @@ public sealed class MainWindow : Window
                 break;
             case "link":
                 if (m.href is not null) Go(m.href);
+                break;
+            case "search":
+                if (m.query is { Length: > 0 and <= 200 } q) Search(q);
                 break;
             case "goto":
                 if (m.spine is int target && target >= 0 && target < book.Spine.Count)

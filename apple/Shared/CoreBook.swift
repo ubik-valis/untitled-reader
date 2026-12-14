@@ -98,6 +98,13 @@ final class CoreBook: @unchecked Sendable {
         return (try? JSONDecoder().decode(BookStatus.self, from: Data(String(cString: json).utf8))) ?? BookStatus(chapter: "", status: "")
     }
 
+    /// Searches the whole book: JSON for the page's `reader.searchResults`. Call off the main thread.
+    func searchJSON(_ query: String) -> String? {
+        guard let json = rc_book_search(handle, query) else { return nil }
+        defer { rc_string_free(json) }
+        return String(cString: json)
+    }
+
     /// The spine index for a path inside the book (fragment ignored).
     func spineIndex(of href: String) -> Int? {
         let path = href.split(separator: "#", maxSplits: 1).first.map(String.init) ?? href

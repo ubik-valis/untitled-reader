@@ -276,7 +276,7 @@ impl Book {
             let prev = at.and_then(|i| i.checked_sub(1)).map(|i| self.meta.spine[i].href.as_str());
             let next = at.and_then(|i| self.meta.spine.get(i + 1)).map(|s| s.href.as_str());
             let version = self.settings_version.load(std::sync::atomic::Ordering::Relaxed);
-            return Ok((rewrite::chapter_with(&text, &self.origin, lang, version, prev, next).into_bytes(), mime));
+            return Ok((rewrite::chapter_with(&text, &self.origin, lang, version, prev, next, &self.page_key()).into_bytes(), mime));
         }
         if mime.starts_with("text/") || mime == "image/svg+xml" {
             // Scripts inside SVG pictures are blocked by the policy in each chapter, and SVG
@@ -284,6 +284,42 @@ impl Book {
             return Ok((bytes, format!("{mime}; charset=utf-8")));
         }
         Ok((bytes, mime))
+    }
+
+    /// A short name for this book in its pages (`<meta name="reader-book">`): a hash of its
+    /// identifier, title and reading order, never the title itself.
+    fn page_key(&self) -> String {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for part in [self.meta.identifier.as_str(), self.meta.title.as_str()].into_iter().chain(self.meta.spine.iter().map(|s| s.href.as_str())) {
+            for b in part.bytes().chain([0u8]) {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x0100_0000_01b3);
+            }
+        }
+        format!("{h:016x}")
+    }
+
+    /// Search the whole book (crate::search): the answer for the page script, as JSON. Chapters
+    /// that can't be read are skipped.
+    pub fn search_json(&self, query: &str) -> String {
+        let query: String = query.chars().take(200).collect();
+        let mut hits = Vec::new();
+        let mut more = false;
+        for (i, item) in self.meta.spine.iter().enumerate() {
+            let room = crate::search::MAX_HITS - hits.len();
+            if room == 0 {
+                more = true;
+                break;
+            }
+            let Ok(bytes) = self.archive.read(&item.href, MAX_FILE) else { continue };
+            let (text, breaks) = crate::search::chapter_text_and_breaks(&String::from_utf8_lossy(&bytes));
+            let found = crate::search::find_with_breaks(&text, &breaks, &query, i, room + 1);
+            if found.len() > room {
+                more = true;
+            }
+            hits.extend(found.into_iter().take(room));
+        }
+        crate::search::json(&query, &hits, more, |s| self.chapter_title(s))
     }
 
     /// The title of the chapter a spine item belongs to: its own entry in the contents, or the

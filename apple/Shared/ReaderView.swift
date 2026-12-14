@@ -17,6 +17,7 @@ struct ReaderView: View {
             Button("Next Page") { model.next() }.keyboardShortcut(.space, modifiers: [])
             Button("Previous Page") { model.previous() }.keyboardShortcut(.leftArrow, modifiers: [])
             Button("Previous Page") { model.previous() }.keyboardShortcut(.space, modifiers: .shift)
+            Button("Search in Book") { model.showSearch() }.keyboardShortcut("f", modifiers: .command)
         }
         // While the page's note editor is open, Space and the arrows type into it.
         .disabled(model.pagePanelOpen)
@@ -90,6 +91,7 @@ struct ReaderView: View {
             Text(model.book.info.title).font(.system(.headline, design: .serif)).lineLimit(1)
                 .foregroundStyle(look.textColor)
             Spacer()
+            Button("Search in Book", systemImage: "magnifyingglass") { model.showSearch() }
             Button("Bookmark Page", systemImage: "bookmark") { model.toggleBookmark() }
             Button("Notes and Highlights", systemImage: "note.text") { model.showNotes() }
             Button("Contents", systemImage: "list.bullet") { showsContents = true }
