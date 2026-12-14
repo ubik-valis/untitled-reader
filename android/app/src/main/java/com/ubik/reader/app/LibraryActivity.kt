@@ -2,15 +2,30 @@ package com.ubik.reader.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
-import android.view.Menu
-import android.view.MenuItem
+import android.text.Editable
+import android.text.InputType
+import android.text.TextUtils
+import android.text.TextWatcher
+import android.view.Gravity
 import android.view.View
-import android.widget.ArrayAdapter
-import android.widget.ListView
+import android.view.ViewGroup
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.PopupMenu
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 
@@ -18,40 +33,109 @@ import java.io.File
  * The books on this device: EPUB files copied into the app's own folder. A file comes in
  * through the system picker, which grants access to that one file; the app asks for no
  * storage permission.
+ *
+ * "Paper & Shelf" (design/STYLE.md, "Library"): on phones one column (title, the shelves as a
+ * segmented choice, search and Add books, the Continue reading card, the cover grid); from
+ * 840 dp wide the shelves and the sync status move into a sidebar.
  */
 class LibraryActivity : Activity(), Sync.Listener {
-    private lateinit var list: ListView
-    private lateinit var empty: TextView
-    private var books: List<File> = emptyList()
+    private enum class Shelf { ALL, READING, FINISHED }
+
+    /** One book with what the library shows about it. */
+    private class Entry(
+        val file: File,
+        val title: String,
+        val authors: String,
+        val cover: String?,
+        val opened: Long,
+        val progress: Float,
+        val chapter: String,
+        val finished: Boolean,
+    ) {
+        val key = "${file.name}|${file.length()}|${file.lastModified()}"
+        val reading get() = opened > 0 && !finished
+    }
+
+    private data class Info(val title: String, val authors: String, val cover: String?)
+
+    private lateinit var look: Look
+    private var wide = false
+    private lateinit var main: LinearLayout
+    private lateinit var search: EditText
+    private lateinit var emptyBox: LinearLayout
+    private lateinit var emptyText: TextView
+    private lateinit var emptyButtons: LinearLayout
+    private lateinit var continueSection: LinearLayout
+    private lateinit var gridSection: LinearLayout
+    private lateinit var grid: LinearLayout
+    private var syncStatus: TextView? = null
+    private var syncDetail: TextView? = null
+    private var glass: GlassBackground? = null
+    private val shelfButtons = mutableListOf<Pair<Shelf, TextView>>()
+    private var shelf = Shelf.ALL
+    private var entries: List<Entry> = emptyList()
+    private var columns = 0
     private var askedLibraryChanged = false
 
     private val folder by lazy { File(filesDir, "Books").apply { mkdirs() } }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        look = Look.current(this)
+        useLookTheme(look)
         super.onCreate(savedInstanceState)
         title = getString(R.string.library)
-        list = ListView(this)
-        empty = TextView(this).apply {
-            text = getString(R.string.empty)
-            textSize = 17f
-            setPadding(48, 48, 48, 48)
-            setOnClickListener { addSample() }
+        savedInstanceState?.getString("shelf")?.let { s -> Shelf.entries.firstOrNull { it.name == s }?.let { shelf = it } }
+        wide = resources.configuration.screenWidthDp >= 840
+
+        val root = FrameLayout(this)
+        root.background = if (look.glass) GlassBackground(look.background, look.accent).also { glass = it } else ColorDrawable(look.background)
+        main = buildMain()
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            background = ColorDrawable(look.surface)
+            addView(main, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        list.emptyView = empty
-        val root = android.widget.FrameLayout(this)
-        root.addView(list)
-        root.addView(empty)
+        if (wide) {
+            val sidebar = buildSidebar()
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                addView(sidebar, LinearLayout.LayoutParams(dp(260), ViewGroup.LayoutParams.MATCH_PARENT))
+                addView(scroll, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            }
+            root.addView(row)
+            root.onInsets(ime = true) { l, t, r, b ->
+                sidebar.setPadding(l + dp(12), t + dp(20), dp(12), b + dp(16))
+                scroll.setPadding(0, t, r, b)
+            }
+        } else {
+            root.addView(scroll)
+            root.onInsets(ime = true) { l, t, r, b -> scroll.setPadding(l, t, r, b) }
+        }
         setContentView(root)
-        root.fitsSystemWindows = true
-        list.setOnItemClickListener { _, _, position, _ ->
-            startActivity(Intent(this, ReaderActivity::class.java).putExtra(ReaderActivity.EXTRA_PATH, books[position].path))
+        edgeToEdge(!look.dark)
+
+        main.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
+            if (right - left != oldRight - oldLeft) main.post { layoutGrid() }
         }
         reload()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("shelf", shelf.name)
     }
 
     override fun onStart() {
         super.onStart()
         Sync.addListener(this)
+        showSync(Sync.status)
+    }
+
+    override fun onRestart() {
+        super.onRestart()
+        // Back from a book: its place in the order and its progress changed.
+        reload()
     }
 
     override fun onStop() {
@@ -61,6 +145,7 @@ class LibraryActivity : Activity(), Sync.Listener {
 
     /** A sync in the background found another library on the server: ask once. */
     override fun statusChanged(status: Sync.Status) {
+        showSync(status)
         if (!status.libraryChanged) {
             askedLibraryChanged = false
         } else if (!status.running && !askedLibraryChanged) {
@@ -69,28 +154,289 @@ class LibraryActivity : Activity(), Sync.Listener {
         }
     }
 
-    override fun onCreateOptionsMenu(menu: Menu): Boolean {
-        menu.add(0, 1, 0, R.string.import_epub).setShowAsAction(MenuItem.SHOW_AS_ACTION_ALWAYS)
-        menu.add(0, 2, 1, R.string.add_sample)
-        menu.add(0, 3, 2, R.string.sync)
-        return true
+    // ---- Building blocks ----
+
+    private fun label(size: Float, color: Int, serif: Boolean = false, weight: Int = 400) = TextView(this).apply {
+        textSize = size
+        setTextColor(color)
+        typeface = Typeface.create(if (serif) Typeface.SERIF else Typeface.DEFAULT, weight, false)
     }
 
-    override fun onOptionsItemSelected(item: MenuItem): Boolean {
-        when (item.itemId) {
-            1 -> startActivityForResult(
-                Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/epub+zip")
-                    .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/epub+zip", "application/octet-stream"))
-                    .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
-                PICK,
-            )
-            2 -> addSample()
-            3 -> startActivity(Intent(this, SyncSettingsActivity::class.java))
-            else -> return super.onOptionsItemSelected(item)
-        }
-        return true
+    /** A filled (accent) or outlined button, at least 48 dp. */
+    private fun button(text: String, filled: Boolean, action: () -> Unit) = Button(this).apply {
+        this.text = text
+        textSize = 15f
+        isAllCaps = false
+        stateListAnimator = null
+        minHeight = dp(48)
+        minimumHeight = dp(48)
+        minWidth = dp(48)
+        minimumWidth = dp(48)
+        setPadding(dp(18), 0, dp(18), 0)
+        val r = dpf(9)
+        setTextColor(if (filled) look.onAccent else look.accent)
+        background = pressable(if (filled) rounded(look.accent, r) else rounded(0, r, look.separator, dp(1)), look, r)
+        setOnClickListener { action() }
     }
+
+    /** A button showing a symbol; [description] is what screen readers say. */
+    private fun iconButton(symbol: String, description: String, action: (View) -> Unit) = Button(this).apply {
+        text = symbol
+        textSize = 20f
+        isAllCaps = false
+        stateListAnimator = null
+        minHeight = dp(48)
+        minimumHeight = dp(48)
+        minWidth = dp(48)
+        minimumWidth = dp(48)
+        setPadding(dp(8), 0, dp(8), 0)
+        setTextColor(look.accent)
+        background = pressable(null, look, dpf(24))
+        contentDescription = description
+        setOnClickListener { action(it) }
+    }
+
+    private fun lp(w: Int = ViewGroup.LayoutParams.MATCH_PARENT, h: Int = ViewGroup.LayoutParams.WRAP_CONTENT, top: Int = 0) =
+        LinearLayout.LayoutParams(w, h).apply { topMargin = top }
+
+    private fun wrap(start: Int = 0) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = start }
+
+    // ---- Layout ----
+
+    private fun buildMain(): LinearLayout {
+        val side = if (wide) dp(32) else dp(20)
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(side, dp(if (wide) 28 else 12), side, dp(28))
+        }
+
+        // Title row: "Library" in serif; on phones Sync sits here too; More has the rest.
+        val heading = label(if (wide) 30f else 28f, look.text, serif = true, weight = 600).apply {
+            text = getString(R.string.library)
+            isAccessibilityHeading = true
+            maxLines = 1
+        }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(heading, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        if (!wide) titleRow.addView(button(getString(R.string.sync), false) { openSync() })
+        titleRow.addView(iconButton("⋮", getString(R.string.more)) { showMore(it) }, wrap(dp(4)))
+        column.addView(titleRow)
+
+        if (!wide) column.addView(buildSegments(), lp(top = dp(12)))
+
+        // Search and Add books.
+        search = EditText(this).apply {
+            hint = getString(R.string.search)
+            textSize = 15f
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setTextColor(look.text)
+            setHintTextColor(look.secondary)
+            minHeight = dp(48)
+            setPadding(dp(14), 0, dp(14), 0)
+            background = rounded(look.surfaceRaised, dpf(9), look.separator, dp(1))
+        }
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) = show()
+        })
+        search.setOnEditorActionListener { v, _, _ ->
+            getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(v.windowToken, 0)
+            true
+        }
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(search, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        actions.addView(button(getString(R.string.add_books), true) { pickBooks() }, wrap(dp(12)))
+        column.addView(actions, lp(top = dp(if (wide) 20 else 16)))
+
+        // When there is nothing to show; with no books at all, both ways to add one.
+        emptyText = label(16f, look.secondary).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        emptyButtons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        emptyButtons.addView(button(getString(R.string.add_books), true) { pickBooks() })
+        emptyButtons.addView(button(getString(R.string.add_sample), false) { addSample() }, wrap(dp(12)))
+        emptyBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(32), 0, dp(16))
+            addView(emptyText)
+        }
+        emptyBox.addView(emptyButtons, lp(top = dp(16)))
+        column.addView(emptyBox)
+
+        continueSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        column.addView(continueSection, lp(top = dp(20)))
+
+        grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        gridSection = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        gridSection.addView(sectionHeading(R.string.books))
+        gridSection.addView(grid, lp(top = dp(12)))
+        column.addView(gridSection, lp(top = dp(22)))
+        return column
+    }
+
+    private fun sectionHeading(id: Int) = label(15f, look.secondary, weight = 600).apply {
+        text = getString(id)
+        isAccessibilityHeading = true
+    }
+
+    /** Phones: Library · Reading · Finished, as one segmented choice. */
+    private fun buildSegments(): View {
+        val radius = dpf(9)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(3), dp(3), dp(3), dp(3))
+            background = rounded(look.surfaceRaised, radius + dp(3), look.separator, dp(1))
+            contentDescription = getString(R.string.shelves)
+        }
+        for ((s, id) in listOf(Shelf.ALL to R.string.shelf_all, Shelf.READING to R.string.shelf_reading, Shelf.FINISHED to R.string.shelf_finished)) {
+            val b = label(14f, look.text).apply {
+                text = getString(id)
+                gravity = Gravity.CENTER
+                minHeight = dp(44)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { chooseShelf(s) }
+                announceAsChoice { shelf == s }
+            }
+            shelfButtons += s to b
+            box.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        showShelfChoice()
+        return box
+    }
+
+    /** Wide screens: the shelves, then Appearance and the sync status at the bottom. */
+    private fun buildSidebar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ColorDrawable(look.surfaceRaised)
+        }
+        bar.addView(label(13f, look.secondary, weight = 600).apply {
+            text = getString(R.string.shelves)
+            isAccessibilityHeading = true
+            setPadding(dp(12), 0, dp(12), dp(12))
+        })
+        for ((s, id) in listOf(Shelf.ALL to R.string.shelf_all, Shelf.READING to R.string.shelf_reading_now, Shelf.FINISHED to R.string.shelf_finished)) {
+            val item = label(15f, look.text).apply {
+                text = getString(id)
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = dp(48)
+                setPadding(dp(12), 0, dp(12), 0)
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { chooseShelf(s) }
+                announceAsChoice { shelf == s }
+            }
+            shelfButtons += s to item
+            bar.addView(item, lp(top = dp(2)))
+        }
+        bar.addView(View(this), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        bar.addView(label(15f, look.accent).apply {
+            text = getString(R.string.appearance)
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = pressable(null, look, dpf(8))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { chooseAppearance() }
+        })
+        // Sync status: tick + "Synced" + "Last synced 14:02 · 2 devices"; a tap opens the settings.
+        val status = label(15f, look.text, weight = 600).also { syncStatus = it }
+        val detail = label(12f, look.secondary).also { syncDetail = it }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumHeight = dp(48)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = pressable(null, look, dpf(8))
+            isClickable = true
+            isFocusable = true
+            setOnClickListener { openSync() }
+            addView(status)
+            addView(detail)
+        }
+        bar.addView(box, lp(top = dp(4)))
+        showShelfChoice()
+        return bar
+    }
+
+    private fun showShelfChoice() {
+        val radius = if (!wide) dpf(9) else if (look.glass) dpf(24) else dpf(8)
+        for ((s, v) in shelfButtons) {
+            val on = s == shelf
+            v.isSelected = on
+            // Bold as well as the colour, so the choice never rests on colour alone.
+            v.typeface = Typeface.create(Typeface.DEFAULT, if (on) 600 else 400, false)
+            v.background = pressable(if (on) rounded(look.selected, radius) else null, look, radius)
+        }
+    }
+
+    private fun showSync(status: Sync.Status) {
+        val line = syncStatus ?: return
+        val ok = status.mode == Sync.Mode.WEBDAV && !status.running && status.message == null && status.lastSynced > 0
+        if (ok) {
+            line.text = "✓ " + getString(R.string.synced)
+            line.setTextColor(look.positive)
+        } else {
+            line.text = getString(R.string.sync)
+            line.setTextColor(look.text)
+        }
+        val detail = SyncSettingsActivity.describe(this, status)
+        syncDetail?.text = detail
+        (line.parent as? View)?.contentDescription = "${if (ok) getString(R.string.synced) else getString(R.string.sync)}, $detail"
+    }
+
+    // ---- Actions ----
+
+    private fun chooseShelf(s: Shelf) {
+        shelf = s
+        showShelfChoice()
+        show()
+    }
+
+    private fun showMore(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, R.string.add_books)
+        popup.menu.add(0, 2, 1, R.string.add_sample)
+        popup.menu.add(0, 3, 2, R.string.appearance)
+        popup.menu.add(0, 4, 3, R.string.sync)
+        popup.setOnMenuItemClickListener {
+            when (it.itemId) {
+                1 -> pickBooks()
+                2 -> addSample()
+                3 -> chooseAppearance()
+                4 -> openSync()
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun chooseAppearance() = showAppearance(look) { recreate() }
+
+    private fun openSync() = startActivity(Intent(this, SyncSettingsActivity::class.java))
+
+    private fun open(e: Entry) =
+        startActivity(Intent(this, ReaderActivity::class.java).putExtra(ReaderActivity.EXTRA_PATH, e.file.path))
+
+    @Suppress("DEPRECATION")
+    private fun pickBooks() = startActivityForResult(
+        Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/epub+zip")
+            .putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/epub+zip", "application/octet-stream"))
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
+        PICK,
+    )
 
     @Deprecated("Plain Activity API; fine without AndroidX")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -122,27 +468,193 @@ class LibraryActivity : Activity(), Sync.Listener {
             if (!temp.renameTo(File(folder, safe))) error("Can't save the file")
         } catch (e: Exception) {
             temp.delete()
-            AlertDialog.Builder(this).setTitle(R.string.cannot_open).setMessage(e.localizedMessage).setPositiveButton(android.R.string.ok, null).show()
+            AlertDialog.Builder(this).setTitle(R.string.cannot_open).setMessage(e.localizedMessage)
+                .setPositiveButton(android.R.string.ok, null).showIn(look)
         }
     }
 
-    /** Titles already read, by file name, size and date, so each book is opened only once. */
-    private val titles = HashMap<String, String>()
+    // ---- Books ----
 
-    private fun titleOf(f: File): String = titles.getOrPut("${f.name}|${f.length()}|${f.lastModified()}") {
-        val own = runCatching { Book.open(f.path).use { it.title.trim() } }.getOrDefault("")
-        own.ifEmpty { f.nameWithoutExtension }
+    /** Title, authors and cover of each book, by file name, size and date, so each book is opened only once. */
+    private fun infoOf(f: File): Info = infos.getOrPut("${f.name}|${f.length()}|${f.lastModified()}") {
+        val own = runCatching { Book.open(f.path).use { Info(it.title.trim(), it.authors.joinToString(", "), it.cover) } }
+            .getOrDefault(Info("", "", null))
+        if (own.title.isEmpty()) own.copy(title = f.nameWithoutExtension) else own
     }
 
+    /** Sorted by most recently read, then by title (STYLE.md, "Library details"). */
     private fun reload() {
-        val found = folder.listFiles { f -> f.name.endsWith(".epub", true) }?.map { it to titleOf(it) } ?: emptyList()
-        val sorted = found.sortedWith(compareBy(java.text.Collator.getInstance()) { it.second })
-        books = sorted.map { it.first }
-        list.adapter = ArrayAdapter(this, android.R.layout.simple_list_item_1, sorted.map { it.second })
-        empty.visibility = if (books.isEmpty()) View.VISIBLE else View.GONE
+        val p = getSharedPreferences("reader", Context.MODE_PRIVATE)
+        val found = folder.listFiles { f -> f.name.endsWith(".epub", true) }?.map { f ->
+            val info = infoOf(f)
+            Entry(
+                f, info.title, info.authors, info.cover,
+                p.getLong("opened.${f.name}", 0),
+                p.getFloat("progress.${f.name}", 0f),
+                p.getString("chapter.${f.name}", "") ?: "",
+                p.getBoolean("finished.${f.name}", false),
+            )
+        } ?: emptyList()
+        val collator = java.text.Collator.getInstance()
+        entries = found.sortedWith(compareByDescending<Entry> { it.opened }.then(compareBy<Entry, String>(collator) { it.title }))
+        show()
+    }
+
+    private fun meta(e: Entry): String = when {
+        e.finished -> getString(R.string.book_finished)
+        e.opened == 0L -> getString(R.string.book_new)
+        else -> getString(R.string.percent, Math.round(e.progress * 100))
+    }
+
+    /** The books on the chosen shelf that match the search. */
+    private fun visible(): List<Entry> {
+        val q = search.text.toString().trim()
+        return entries.filter {
+            when (shelf) {
+                Shelf.ALL -> true
+                Shelf.READING -> it.reading
+                Shelf.FINISHED -> it.finished
+            }
+        }.filter { q.isEmpty() || it.title.contains(q, ignoreCase = true) || it.authors.contains(q, ignoreCase = true) }
+    }
+
+    private fun show() {
+        val list = visible()
+        val searching = search.text.isNotBlank()
+        val current = if (shelf == Shelf.FINISHED || searching) null else entries.firstOrNull { it.reading }
+        emptyBox.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+        emptyButtons.visibility = if (entries.isEmpty()) View.VISIBLE else View.GONE
+        emptyText.text = getString(
+            when {
+                entries.isEmpty() -> R.string.empty
+                searching -> R.string.search_none
+                shelf == Shelf.READING -> R.string.reading_none
+                else -> R.string.finished_none
+            },
+        )
+        continueSection.removeAllViews()
+        if (current != null) {
+            continueSection.addView(sectionHeading(R.string.continue_reading))
+            continueSection.addView(continueCard(current), lp(top = dp(12)))
+        }
+        continueSection.visibility = if (current != null) View.VISIBLE else View.GONE
+        gridSection.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
+        // Glass: the background takes the colour of the book being read.
+        glass?.let { g ->
+            val book = current ?: entries.firstOrNull()
+            if (book != null) tintFrom(book, g) else g.tint = look.accent
+        }
+        columns = 0
+        layoutGrid()
+    }
+
+    private fun tintFrom(e: Entry, g: GlassBackground) {
+        g.tint = Covers.cached(e.key)?.let(Covers::averageColor) ?: Covers.plainColor(e.title)
+        val href = e.cover ?: return
+        Covers.load(e.key, e.file.path, href, dp(COVER_WIDTH) * 2) { b -> if (b != null) g.tint = Covers.averageColor(b) }
+    }
+
+    /** As many columns of covers as fit (each at least [COVER_WIDTH] dp, 18 dp apart), at least two. */
+    private fun layoutGrid() {
+        val width = main.width - main.paddingLeft - main.paddingRight
+        if (width <= 0) return
+        val gap = dp(18)
+        val count = ((width + gap) / (dp(COVER_WIDTH) + gap)).coerceAtLeast(2)
+        if (count == columns) return
+        columns = count
+        grid.removeAllViews()
+        for (row in visible().chunked(count)) {
+            val line = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (i in 0 until count) {
+                val cellLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { if (i > 0) marginStart = gap }
+                val e = row.getOrNull(i)
+                line.addView(if (e != null) cell(e) else View(this), cellLp)
+            }
+            grid.addView(line, lp(top = if (grid.childCount > 0) dp(22) else 0))
+        }
+    }
+
+    private fun coverOf(e: Entry): CoverView {
+        val v = CoverView(this, e.title, look.dark)
+        v.bitmap = Covers.cached(e.key)
+        val href = e.cover
+        if (v.bitmap == null && href != null) Covers.load(e.key, e.file.path, href, dp(COVER_WIDTH) * 2) { b -> v.bitmap = b }
+        return v
+    }
+
+    /** One book in the grid: cover, title, one line of meta ("New", "62%", "Finished"). */
+    private fun cell(e: Entry): View {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            isClickable = true
+            isFocusable = true
+            minimumHeight = dp(48)
+            background = pressable(null, look, dpf(12))
+            contentDescription = listOf(e.title, e.authors, meta(e)).filter { it.isNotEmpty() }.joinToString(", ")
+        }
+        box.setOnClickListener { open(e) }
+        box.addView(coverOf(e), lp())
+        box.addView(label(14f, look.text, serif = true, weight = 600).apply {
+            text = e.title
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, lp(top = dp(8)))
+        box.addView(label(12f, look.secondary).apply {
+            text = meta(e)
+            maxLines = 1
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, lp(top = dp(2)))
+        return box
+    }
+
+    /** Cover, title, "author · chapter · 62%", a progress bar and Open. */
+    private fun continueCard(e: Entry): View {
+        val metaLine = listOf(e.authors, e.chapter, getString(R.string.percent, Math.round(e.progress * 100)))
+            .filter { it.isNotEmpty() }.joinToString(" · ")
+        val details = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        details.addView(label(19f, look.text, serif = true, weight = 600).apply {
+            text = e.title
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        details.addView(label(13f, look.secondary).apply {
+            text = metaLine
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
+        }, lp(top = dp(4)))
+        details.addView(ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = false
+            max = 1000
+            progress = (e.progress * 1000).toInt().coerceIn(0, 1000)
+            progressTintList = ColorStateList.valueOf(look.accent)
+            progressBackgroundTintList = ColorStateList.valueOf(look.track)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, lp(h = dp(6), top = dp(12)))
+        details.addView(button(getString(R.string.open), true) { open(e) }.apply {
+            contentDescription = "${getString(R.string.open)}, ${e.title}"
+        }, lp(w = ViewGroup.LayoutParams.WRAP_CONTENT, top = dp(12)))
+
+        val r = dpf(12)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = pressable(rounded(look.surfaceRaised, r, look.separator, if (look.glass) dp(1) else 0), look, r)
+            isClickable = true
+            isFocusable = true
+            contentDescription = "${e.title}, $metaLine"
+        }
+        card.setOnClickListener { open(e) }
+        card.addView(coverOf(e), LinearLayout.LayoutParams(dp(76), ViewGroup.LayoutParams.WRAP_CONTENT))
+        card.addView(details, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginStart = dp(16) })
+        return card
     }
 
     private companion object {
         const val PICK = 1
+        const val COVER_WIDTH = 104
+
+        /** Kept while the app runs, so coming back to the library opens no book again. */
+        private val infos = HashMap<String, Info>()
     }
 }

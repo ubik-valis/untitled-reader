@@ -1,33 +1,81 @@
-//! Settings and reading positions, in a small text file on this computer only. The sync
+//! Settings, reading positions and when each book was last read, in a small text file on this computer only. The sync
 //! settings live here too, but never the WebDAV password: that is kept by the Secret Service.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Theme {
-    Paper,
-    Sepia,
-    Night,
+pub use reader_core::Theme;
+pub use reader_core::style::Look;
+
+/// The **Appearance** setting (design/STYLE.md, "Four looks").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    /// Paper when the desktop prefers light, Night when it prefers dark.
+    #[default]
+    Automatic,
+    Fixed(Look),
 }
 
-impl Theme {
-    pub const ALL: [Theme; 3] = [Theme::Paper, Theme::Sepia, Theme::Night];
+impl Appearance {
+    pub const ALL: [Appearance; 5] =
+        [Appearance::Automatic, Appearance::Fixed(Look::Paper), Appearance::Fixed(Look::Night), Appearance::Fixed(Look::Nordic), Appearance::Fixed(Look::Glass)];
 
     pub fn key(self) -> &'static str {
         match self {
-            Theme::Paper => "paper",
-            Theme::Sepia => "sepia",
-            Theme::Night => "night",
+            Appearance::Automatic => "automatic",
+            Appearance::Fixed(l) => l.key(),
         }
     }
 
-    pub fn from_key(k: &str) -> Theme {
-        match k {
-            "sepia" => Theme::Sepia,
-            "night" => Theme::Night,
-            _ => Theme::Paper,
+    pub fn label(self) -> &'static str {
+        match self {
+            Appearance::Automatic => "Automatic",
+            Appearance::Fixed(l) => l.label(),
         }
+    }
+
+    pub fn from_key(k: &str) -> Appearance {
+        Look::parse(k).map_or(Appearance::Automatic, Appearance::Fixed)
+    }
+
+    /// The look to show. Glass has no system blur here and falls back to Paper when the
+    /// desktop asks for high contrast.
+    pub fn resolve(self, dark: bool, high_contrast: bool) -> Look {
+        let look = match self {
+            Appearance::Automatic if dark => Look::Night,
+            Appearance::Automatic => Look::Paper,
+            Appearance::Fixed(l) => l,
+        };
+        if look.glass() && high_contrast { Look::Paper } else { look }
+    }
+}
+
+/// When a book was last read and how far, for sorting and the library's "62%" or "Finished".
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReadRecord {
+    /// Seconds since 1970.
+    pub when: u64,
+    /// How far through the whole book, 0 to 1.
+    pub total: f64,
+    /// The last page was reached.
+    pub finished: bool,
+    /// The chapter's title, for the Continue reading card.
+    pub chapter: String,
+}
+
+impl ReadRecord {
+    fn parse(v: &str) -> Option<ReadRecord> {
+        let mut parts = v.splitn(4, '|');
+        let when = parts.next()?.parse().ok()?;
+        let total: f64 = parts.next()?.parse().ok()?;
+        let finished = parts.next()? == "1";
+        let chapter = parts.next().unwrap_or("").to_string();
+        total.is_finite().then(|| ReadRecord { when, total: total.clamp(0.0, 1.0), finished, chapter })
+    }
+
+    fn serialize(&self) -> String {
+        let chapter: String = self.chapter.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+        format!("{}|{}|{}|{}", self.when, self.total, if self.finished { 1 } else { 0 }, chapter)
     }
 }
 
@@ -72,14 +120,25 @@ pub struct SyncSettings {
 #[derive(Debug, PartialEq)]
 pub struct State {
     pub font_size: u32,
-    pub theme: Theme,
+    /// The page theme picked in the reader; `None` follows the look ([`Look::page`]).
+    pub theme: Option<Theme>,
+    pub appearance: Appearance,
     pub positions: HashMap<String, (usize, f64)>,
+    /// By book file name, like `positions`.
+    pub read: HashMap<String, ReadRecord>,
     pub sync: SyncSettings,
 }
 
 impl Default for State {
     fn default() -> Self {
-        State { font_size: 19, theme: Theme::Paper, positions: HashMap::new(), sync: SyncSettings::default() }
+        State {
+            font_size: 19,
+            theme: None,
+            appearance: Appearance::Automatic,
+            positions: HashMap::new(),
+            read: HashMap::new(),
+            sync: SyncSettings::default(),
+        }
     }
 }
 
@@ -112,9 +171,14 @@ pub fn valid_device(d: &str) -> bool {
 }
 
 impl State {
+    /// The page theme: the one picked in the reader, else the look's own.
+    pub fn page_theme(&self, look: Look) -> Theme {
+        self.theme.unwrap_or(look.page())
+    }
+
     /// The settings string the core understands (core/src/settings.rs).
-    pub fn core_settings(&self) -> String {
-        format!("font_size={};theme={}", self.font_size, self.theme.key())
+    pub fn core_settings(&self, look: Look) -> String {
+        format!("font_size={};theme={}", self.font_size, self.page_theme(look).key())
     }
 
     pub fn parse(text: &str) -> State {
@@ -124,7 +188,8 @@ impl State {
             let (Some(k), Some(v)) = (parts.next(), parts.next()) else { continue };
             match k {
                 "font_size" => s.font_size = v.parse().unwrap_or(19).clamp(12, 40),
-                "theme" => s.theme = Theme::from_key(v),
+                "theme" => s.theme = Theme::ALL.into_iter().find(|t| t.key() == v),
+                "appearance" => s.appearance = Appearance::from_key(v),
                 "sync" => s.sync.mode = SyncMode::from_key(v),
                 "sync.device" => {
                     if valid_device(v) {
@@ -135,7 +200,11 @@ impl State {
                 "sync.url" => s.sync.url = v.to_string(),
                 "sync.user" => s.sync.user = v.to_string(),
                 _ => {
-                    if let Some(id) = k.strip_prefix("position.")
+                    if let Some(id) = k.strip_prefix("read.")
+                        && let Some(r) = ReadRecord::parse(v)
+                    {
+                        s.read.insert(id.to_string(), r);
+                    } else if let Some(id) = k.strip_prefix("position.")
                         && let Some((sp, p)) = v.split_once('|')
                         && let (Ok(sp), Ok(p)) = (sp.parse(), p.parse())
                     {
@@ -148,7 +217,13 @@ impl State {
     }
 
     pub fn serialize(&self) -> String {
-        let mut out = format!("font_size={}\ntheme={}\n", self.font_size, self.theme.key());
+        let mut out = format!("font_size={}\n", self.font_size);
+        if let Some(t) = self.theme {
+            out.push_str(&format!("theme={}\n", t.key()));
+        }
+        if self.appearance != Appearance::Automatic {
+            out.push_str(&format!("appearance={}\n", self.appearance.key()));
+        }
         let sync = &self.sync;
         if sync.mode != SyncMode::Off {
             out.push_str(&format!("sync={}\n", sync.mode.key()));
@@ -165,6 +240,11 @@ impl State {
             let (sp, p) = self.positions[id];
             // Book file names never contain a newline we would write: they are filtered on import.
             out.push_str(&format!("position.{id}={sp}|{p}\n"));
+        }
+        let mut ids: Vec<_> = self.read.keys().collect();
+        ids.sort();
+        for id in ids {
+            out.push_str(&format!("read.{id}={}\n", self.read[id].serialize()));
         }
         out
     }
@@ -198,17 +278,44 @@ mod tests {
 
     #[test]
     fn round_trips() {
-        let mut s = State { font_size: 23, theme: Theme::Night, ..State::default() };
+        let mut s = State { font_size: 23, theme: Some(Theme::Nordic), appearance: Appearance::Fixed(Look::Glass), ..State::default() };
         s.positions.insert("book.epub".into(), (12, 0.25));
+        s.read.insert("book.epub".into(), ReadRecord { when: 1_765_000_000, total: 0.62, finished: false, chapter: "Chapter 12 | The | end".into() });
+        s.read.insert("done.epub".into(), ReadRecord { when: 1, total: 1.0, finished: true, chapter: String::new() });
         assert_eq!(State::parse(&s.serialize()), s);
+        assert_eq!(State::parse(&State::default().serialize()), State::default());
     }
 
     #[test]
     fn ignores_bad_lines_and_clamps() {
-        let s = State::parse("font_size=400\ntheme=purple\nnonsense\nposition.x=a|b\n");
+        let s = State::parse("font_size=400\ntheme=purple\nappearance=chrome\nnonsense\nposition.x=a|b\nread.x=soon|1|1|\nread.y=1|NaN|0|\n");
         assert_eq!(s.font_size, 40);
-        assert_eq!(s.theme, Theme::Paper);
+        assert_eq!(s.theme, None);
+        assert_eq!(s.appearance, Appearance::Automatic);
         assert!(s.positions.is_empty());
+        assert!(s.read.is_empty());
+        // Files from before the looks keep the theme that was picked.
+        assert_eq!(State::parse("theme=paper\n").theme, Some(Theme::Paper));
+        let chapter = ReadRecord { when: 2, total: 0.5, finished: false, chapter: "two\nlines".into() };
+        assert_eq!(ReadRecord::parse(&chapter.serialize()).unwrap().chapter, "two lines");
+    }
+
+    #[test]
+    fn appearance_resolves() {
+        assert_eq!(Appearance::Automatic.resolve(false, false), Look::Paper);
+        assert_eq!(Appearance::Automatic.resolve(true, false), Look::Night);
+        assert_eq!(Appearance::Fixed(Look::Nordic).resolve(true, true), Look::Nordic);
+        assert_eq!(Appearance::Fixed(Look::Glass).resolve(false, false), Look::Glass);
+        assert_eq!(Appearance::Fixed(Look::Glass).resolve(true, true), Look::Paper);
+        for a in Appearance::ALL {
+            assert_eq!(Appearance::from_key(a.key()), a);
+        }
+        // Each look opens books in its own page theme until one is picked.
+        let mut s = State::default();
+        assert_eq!(s.page_theme(Look::Night), Theme::Night);
+        assert_eq!(s.page_theme(Look::Paper), Theme::Sepia);
+        s.theme = Some(Theme::Paper);
+        assert_eq!(s.page_theme(Look::Night), Theme::Paper);
     }
 
     #[test]
@@ -254,9 +361,11 @@ mod tests {
 
     #[test]
     fn settings_string_matches_core() {
-        let s = State { font_size: 21, theme: Theme::Sepia, ..State::default() };
-        let parsed = reader_core::Settings::parse(&s.core_settings());
+        let s = State { font_size: 21, theme: Some(Theme::Sepia), ..State::default() };
+        let parsed = reader_core::Settings::parse(&s.core_settings(Look::Night));
         assert!(parsed.css().contains("--r-font-size:21px"));
         assert!(parsed.css().contains("#f4ecd8"));
+        let nordic = reader_core::Settings::parse(&State::default().core_settings(Look::Nordic));
+        assert_eq!(nordic.theme, Theme::Nordic);
     }
 }

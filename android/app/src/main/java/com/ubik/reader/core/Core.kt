@@ -26,6 +26,9 @@ object Core {
     /** All themes with their names and colours, as JSON (design/STYLE.md). */
     external fun themesJson(): String?
 
+    /** The app's four looks (Paper, Night, Nordic, Glass) with their colours, as JSON (design/STYLE.md). */
+    external fun looksJson(): String?
+
     // ---- Sync (docs/SYNC.md, core/src/sync/session.rs). A sync handle is freed once with [syncFree]. ----
 
     /** Opens the sync state kept at [path], or starts one for [device]. 0 on failure, see [lastError]. */

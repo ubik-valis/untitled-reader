@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import UniformTypeIdentifiers
 
 /// The books on this device: files copied into the app's own folder. P0 keeps it simple; the
@@ -10,12 +11,44 @@ final class Library {
         let url: URL
         /// The book's own title, or the file name when the book has none.
         let title: String
+        let author: String
+        let cover: CGImage?
+        /// How far through the book the saved or synced position is (nil: not opened yet).
+        let progress: Double?
+        /// The chapter of that position, if the contents name it.
+        let chapter: String?
+        let lastRead: Date?
         var id: String { url.lastPathComponent }
+
+        var finished: Bool { (progress ?? 0) >= 0.995 }
+        var reading: Bool { progress != nil && !finished }
+
+        /// "New", "62%" or "Finished" (design/STYLE.md, Library).
+        var meta: String {
+            guard let progress else { return "New" }
+            if finished { return "Finished" }
+            return progress.formatted(.percent.precision(.fractionLength(0)))
+        }
+
+        static func == (a: Entry, b: Entry) -> Bool {
+            a.url == b.url && a.title == b.title && a.progress == b.progress && a.lastRead == b.lastRead
+        }
+        func hash(into h: inout Hasher) { h.combine(url) }
+    }
+
+    /// What is read from a book once (by file name, size and date).
+    private struct Meta {
+        let title: String
+        let author: String
+        let identifier: String
+        let cover: CGImage?
+        let sizes: [UInt64]
+        /// Chapter titles by spine index, from the contents.
+        let chapters: [Int: String]
     }
 
     private(set) var books: [Entry] = []
-    /// Titles already read, by file name, size and date, so each book is opened only once.
-    private var titles: [String: String] = [:]
+    private var metas: [String: Meta] = [:]
     var error: String?
 
     static let folder: URL = {
@@ -27,22 +60,90 @@ final class Library {
 
     init() { reload() }
 
+    /// Most recently read first, then by title.
     func reload() {
         let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: Library.folder, includingPropertiesForKeys: keys)) ?? []
-        books = files.filter { $0.pathExtension.lowercased() == "epub" }
-            .map { Entry(url: $0, title: title(of: $0)) }
-            .sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+        books = Library.sorted(files.filter { $0.pathExtension.lowercased() == "epub" }.map(entry(for:)))
     }
 
-    private func title(of url: URL) -> String {
+    static func sorted(_ entries: [Entry]) -> [Entry] {
+        entries.sorted { a, b in
+            switch (a.lastRead, b.lastRead) {
+            case let (x?, y?) where x != y: return x > y
+            case (_?, nil): return true
+            case (nil, _?): return false
+            default: return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            }
+        }
+    }
+
+    private func entry(for url: URL) -> Entry {
+        let meta = self.meta(of: url)
+        let id = url.lastPathComponent
+        // The synced position is the newest from any device, this one included.
+        let key = CoreSync.bookKey(identifier: meta.identifier, fileName: id)
+        let position = SyncManager.shared.syncedPosition(key: key)
+            ?? Positions.position(for: id).map { (spine: $0.spine, progression: $0.progression) }
+        var progress: Double?
+        var chapter: String?
+        if let position {
+            progress = Library.totalProgression(sizes: meta.sizes, spine: position.spine, progression: position.progression)
+            chapter = meta.chapters[position.spine]
+        }
+        return Entry(url: url, title: meta.title, author: meta.author, cover: meta.cover,
+                     progress: progress, chapter: chapter, lastRead: Positions.lastRead(for: id))
+    }
+
+    private func meta(of url: URL) -> Meta {
         let v = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
         let key = "\(url.lastPathComponent)|\(v?.fileSize ?? 0)|\(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)"
-        if let known = titles[key] { return known }
-        let own = (try? CoreBook(path: url.path))?.info.title.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let title = own.isEmpty ? url.deletingPathExtension().lastPathComponent : own
-        titles[key] = title
-        return title
+        if let known = metas[key] { return known }
+        let fileTitle = url.deletingPathExtension().lastPathComponent
+        guard let book = try? CoreBook(path: url.path) else {
+            let m = Meta(title: fileTitle, author: "", identifier: "", cover: nil, sizes: [], chapters: [:])
+            metas[key] = m
+            return m
+        }
+        let own = book.info.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        var chapters: [Int: String] = [:]
+        func walk(_ entries: [BookInfo.TocEntry]) {
+            for e in entries {
+                if let i = book.spineIndex(of: e.href), chapters[i] == nil, !e.title.isEmpty { chapters[i] = e.title }
+                walk(e.children)
+            }
+        }
+        walk(book.info.toc)
+        let m = Meta(title: own.isEmpty ? fileTitle : own,
+                     author: book.info.authors.joined(separator: ", "),
+                     identifier: book.info.identifier,
+                     cover: book.info.cover.flatMap { Library.coverImage(book: book, path: $0) },
+                     sizes: book.info.spine.map(\.size),
+                     chapters: chapters)
+        metas[key] = m
+        return m
+    }
+
+    /// The cover from the book's own bytes, scaled down for the shelf.
+    private static func coverImage(book: CoreBook, path: String) -> CGImage? {
+        guard let data = book.resource(path: "/" + path)?.data,
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: 480,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// How far through the whole book a place is, weighted by chapter size (as the core's
+    /// `rc_book_total_progression`, without opening the book again).
+    nonisolated static func totalProgression(sizes: [UInt64], spine: Int, progression: Double) -> Double {
+        let s = sizes.map { max($0, 1) }
+        let all = s.reduce(0, +)
+        guard all > 0, s.indices.contains(spine) else { return 0 }
+        let before = s[..<spine].reduce(0, +)
+        return min(1, max(0, (Double(before) + min(1, max(0, progression)) * Double(s[spine])) / Double(all)))
     }
 
     /// Copy a picked file in. The copy is made next to its destination and moved into place, so
@@ -71,78 +172,501 @@ final class Library {
     }
 }
 
+/// The parts of the library in the sidebar (on iPhone, a segmented choice).
+enum Shelf: String, CaseIterable, Identifiable, Hashable {
+    case library, reading, finished
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .library: "Library"
+        case .reading: "Reading Now"
+        case .finished: "Finished"
+        }
+    }
+
+    /// Shorter names for the phone's segmented choice.
+    var shortLabel: String {
+        switch self {
+        case .library: "Library"
+        case .reading: "Reading"
+        case .finished: "Finished"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .library: "books.vertical"
+        case .reading: "book"
+        case .finished: "checkmark.circle"
+        }
+    }
+
+    func contains(_ e: Library.Entry) -> Bool {
+        switch self {
+        case .library: true
+        case .reading: e.reading
+        case .finished: e.finished
+        }
+    }
+}
+
 struct LibraryView: View {
     @State private var library = Library()
     @State private var importing = false
     @State private var open: ReaderModel?
     @State private var showsSync = false
-    @Environment(\.colorScheme) private var colorScheme
+    @State private var showsAppearance = false
+    @State private var shelf: Shelf = .library
+    @State private var search = ""
+    @State private var columns: NavigationSplitViewVisibility = .all
+    @Environment(\.look) private var look
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    #endif
 
     var body: some View {
-        NavigationStack {
-            List(library.books) { entry in
-                Button {
-                    openBook(entry)
-                } label: {
-                    Label(entry.title, systemImage: "book.closed")
-                }
-            }
-            .overlay {
-                if library.books.isEmpty {
-                    ContentUnavailableView {
-                        Label("No Books Yet", systemImage: "books.vertical")
-                    } description: {
-                        Text("Import an EPUB, or add the sample book.")
-                    } actions: {
-                        Button("Add Sample Book") { library.addSample() }
-                    }
-                }
-            }
-            .navigationTitle("Library")
-            .toolbar {
-                ToolbarItem {
-                    Button("Sync", systemImage: "arrow.triangle.2.circlepath") { showsSync = true }
-                }
-                ToolbarItem {
-                    Menu("Add Books", systemImage: "plus") {
-                        Button("Import EPUB…", systemImage: "square.and.arrow.down") { importing = true }
-                        Button("Add Sample Book", systemImage: "book") { library.addSample() }
-                    }
-                }
-            }
+        layout
             .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "epub") ?? .data],
                           allowsMultipleSelection: true) { result in
                 if case .success(let urls) = result { urls.forEach(library.add) }
             }
-            .navigationDestination(item: $open) { model in
-                ReaderView(model: model)
-            }
             .onChange(of: open) { old, new in
-                if old != nil, new == nil { SyncManager.shared.syncNow() }  // a book was closed
+                if old != nil, new == nil {  // a book was closed
+                    SyncManager.shared.syncNow()
+                    library.reload()
+                    columns = .all
+                }
             }
-            .sheet(isPresented: $showsSync) { SyncSettingsView() }
+            .onChange(of: SyncManager.shared.running) { _, running in
+                if !running { library.reload() }  // synced positions may have changed
+            }
+            .sheet(isPresented: $showsSync) {
+                LookRoot { SyncSettingsView().scrollContentBackground(.hidden).background(LookBackground()) }
+            }
+            .sheet(isPresented: $showsAppearance) { LookRoot { AppearanceSettingsView() } }
             .alert("Can't Open the Book", isPresented: Binding(get: { library.error != nil },
                                                                set: { if !$0 { library.error = nil } })) {
                 Button("OK", role: .cancel) {}
             } message: {
                 Text(library.error ?? "")
             }
+            #if os(iOS)
+            .fullScreenCover(item: $open) { model in
+                LookRoot { ReaderView(model: model) }
+            }
+            #endif
+    }
+
+    @ViewBuilder private var layout: some View {
+        #if os(iOS)
+        if sizeClass == .compact {
+            NavigationStack {
+                content(compact: true)
+                    .toolbar {
+                        ToolbarItem { Button("Sync", systemImage: "arrow.triangle.2.circlepath") { showsSync = true } }
+                        appearanceToolbarItem
+                    }
+            }
+        } else {
+            split
         }
-        // The accent of the Paper theme in light mode, of the Night theme in dark mode.
-        .tint(Color(hex: ThemeStyle.of(colorScheme == .dark ? .night : .paper).accent))
+        #else
+        split
+        #endif
+    }
+
+    private var split: some View {
+        NavigationSplitView(columnVisibility: $columns) {
+            sidebar
+                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 300)
+        } detail: {
+            NavigationStack {
+                content(compact: false)
+                    .toolbar { appearanceToolbarItem }
+                    #if os(macOS)
+                    .navigationDestination(item: $open) { model in
+                        ReaderView(model: model)
+                            .onAppear { columns = .detailOnly }
+                    }
+                    #endif
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 720, minHeight: 520)
+        #endif
+    }
+
+    // MARK: Sidebar
+
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(Shelf.allCases) { s in
+                    Button { shelf = s } label: {
+                        Label(s.label, systemImage: s.symbol)
+                            .foregroundStyle(look.textColor)
+                            .fontWeight(shelf == s ? .semibold : .regular)
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.horizontal, 12)
+                            .contentShape(Rectangle())
+                            .background {
+                                if shelf == s {
+                                    if look.glass {
+                                        Color.clear.lookSurface(.selected, in: Capsule())
+                                    } else {
+                                        Color.clear.lookSurface(.selected, cornerRadius: 8)
+                                    }
+                                }
+                            }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(shelf == s ? .isSelected : [])
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 12)
+        }
+        .background { if !look.glass { look.raisedColor.ignoresSafeArea() } }
+        .safeAreaInset(edge: .bottom) { syncStatus.padding(12) }
+        #if os(iOS)
+        .toolbar(.hidden, for: .navigationBar)
+        #endif
+    }
+
+    /// Tick and "Synced", with where and when, at the bottom of the sidebar; a tap opens Sync.
+    private var syncStatus: some View {
+        let sync = SyncManager.shared
+        let (symbol, title, detail, color): (String, String, String, Color) = {
+            if sync.mode == .off { return ("icloud.slash", "Sync Off", "Keep your place on every device", look.secondaryColor) }
+            if sync.running { return ("arrow.triangle.2.circlepath", "Syncing…", sync.mode.label, look.secondaryColor) }
+            if sync.status.hasPrefix("Last synced") {
+                let when = sync.status.replacingOccurrences(of: "Last synced ", with: "")
+                return ("checkmark.circle.fill", "Synced", "\(sync.mode.label) · \(when)", look.positiveColor)
+            }
+            return ("exclamationmark.circle", "Not Synced", sync.status, look.secondaryColor)
+        }()
+        return Button { showsSync = true } label: {
+            HStack(alignment: .top, spacing: 8) {
+                Image(systemName: symbol).foregroundStyle(color)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(look.textColor)
+                    Text(detail).font(.caption).foregroundStyle(look.secondaryColor).lineLimit(2)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+            .lookSurface(.surface, cornerRadius: 9)
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Sync: \(title), \(detail)")
+        .accessibilityHint("Opens sync settings")
+        .accessibilityAddTraits(.isButton)
+    }
+
+    private var appearanceToolbarItem: some ToolbarContent {
+        ToolbarItem {
+            Button("Appearance", systemImage: "paintpalette") { showsAppearance = true }
+        }
+    }
+
+    // MARK: Content
+
+    private var visible: [Library.Entry] {
+        let q = search.trimmingCharacters(in: .whitespaces)
+        return library.books.filter { e in
+            shelf.contains(e) && (q.isEmpty || e.title.localizedStandardContains(q) || e.author.localizedStandardContains(q))
+        }
+    }
+
+    /// The book to continue: the most recently read one that isn't finished.
+    private var continueBook: Library.Entry? {
+        guard search.isEmpty, shelf != .finished else { return nil }
+        return library.books.first { $0.reading }
+    }
+
+    private func content(compact: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                header(compact: compact)
+                if compact {
+                    Picker("Show", selection: $shelf) {
+                        ForEach(Shelf.allCases) { Text($0.shortLabel).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.large)
+                }
+                searchField
+                if library.books.isEmpty {
+                    empty
+                } else {
+                    if let book = continueBook { continueCard(book) }
+                    grid(compact: compact)
+                }
+            }
+            .padding(.horizontal, compact ? 20 : 30)
+            .padding(.vertical, compact ? 8 : 24)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .background {
+            ZStack {
+                LookBackground()
+                if !look.glass { look.surfaceColor.ignoresSafeArea() }
+            }
+        }
+        .navigationTitle("Library")
+        #if os(iOS)
+        .toolbarTitleDisplayMode(.inline)
+        .toolbar(removing: .title)
+        #endif
+    }
+
+    private func header(compact: Bool) -> some View {
+        HStack(alignment: .center) {
+            Text("Library")
+                .font(.system(compact ? .title : .largeTitle, design: .serif, weight: .semibold))
+                .foregroundStyle(look.textColor)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            addMenu
+        }
+    }
+
+    private var addMenu: some View {
+        Menu {
+            Button("Import EPUB…", systemImage: "square.and.arrow.down") { importing = true }
+            Button("Add Sample Book", systemImage: "book") { library.addSample() }
+        } label: {
+            Label("Add Books", systemImage: "plus")
+                .foregroundStyle(look.onAccentColor)
+        } primaryAction: {
+            importing = true
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderedProminent)
+        .buttonBorderShape(.roundedRectangle(radius: 9))
+        .controlSize(.large)
+        .fixedSize()
+        .accessibilityHint("Imports an EPUB. More choices in the menu.")
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").foregroundStyle(look.secondaryColor).accessibilityHidden(true)
+            TextField("Search", text: $search, prompt: Text("Search books").foregroundStyle(look.secondaryColor))
+                .textFieldStyle(.plain)
+                .foregroundStyle(look.textColor)
+                .autocorrectionDisabled()
+                .accessibilityLabel("Search books")
+            if !search.isEmpty {
+                Button("Clear Search", systemImage: "xmark.circle.fill") { search = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(look.secondaryColor)
+                    .frame(minWidth: 44, minHeight: 44)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .lookSurface(.raised, cornerRadius: 9)
+        .overlay {
+            if !look.glass { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(look.separatorColor) }
+        }
+    }
+
+    private var empty: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "books.vertical").font(.largeTitle).foregroundStyle(look.secondaryColor)
+                .accessibilityHidden(true)
+            Text("No books yet").font(.system(.title2, design: .serif, weight: .semibold)).foregroundStyle(look.textColor)
+            Text("Add an EPUB, or try the sample book.").foregroundStyle(look.secondaryColor)
+                .multilineTextAlignment(.center)
+            HStack {
+                Button { importing = true } label: {
+                    Label("Add Books", systemImage: "plus").foregroundStyle(look.onAccentColor)
+                }
+                .buttonStyle(.borderedProminent)
+                Button("Add Sample Book") { library.addSample() }
+                    .buttonStyle(.bordered)
+            }
+            .buttonBorderShape(.roundedRectangle(radius: 9))
+            .controlSize(.large)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 48)
+    }
+
+    // MARK: Continue reading
+
+    private func continueCard(_ book: Library.Entry) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Continue Reading")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(look.secondaryColor)
+                .accessibilityAddTraits(.isHeader)
+            HStack(alignment: .top, spacing: 16) {
+                CoverView(entry: book)
+                    .frame(width: 72)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(book.title)
+                        .font(.system(.title3, design: .serif, weight: .semibold))
+                        .foregroundStyle(look.textColor)
+                        .lineLimit(2)
+                    Text(continueMeta(book))
+                        .font(.footnote)
+                        .foregroundStyle(look.secondaryColor)
+                        .lineLimit(2)
+                    ProgressBar(value: book.progress ?? 0)
+                        .frame(maxWidth: 360)
+                        .padding(.vertical, 4)
+                    Button { openBook(book) } label: {
+                        Text("Open").foregroundStyle(look.onAccentColor)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.roundedRectangle(radius: 9))
+                    .controlSize(.large)
+                    .accessibilityLabel("Open \(book.title)")
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .padding(16)
+        .lookSurface(.raised, cornerRadius: 12)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func continueMeta(_ b: Library.Entry) -> String {
+        [b.author, b.chapter ?? "", b.meta].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    // MARK: Grid
+
+    private func grid(compact: Bool) -> some View {
+        let items = visible
+        return VStack(alignment: .leading, spacing: 12) {
+            if items.isEmpty {
+                Text(search.isEmpty ? emptyShelfText : "No books match “\(search)”.")
+                    .foregroundStyle(look.secondaryColor)
+                    .padding(.vertical, 24)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 100 : 130, maximum: 170), spacing: 18, alignment: .top)],
+                      alignment: .leading, spacing: 22) {
+                ForEach(items) { e in
+                    Button { openBook(e) } label: { BookCell(entry: e) }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel([e.title, e.author, e.meta].filter { !$0.isEmpty }.joined(separator: ", "))
+                        .accessibilityHint("Opens the book")
+                        .accessibilityAddTraits(.isButton)
+                }
+            }
+        }
+    }
+
+    private var emptyShelfText: String {
+        switch shelf {
+        case .library: "No books yet."
+        case .reading: "No books in progress."
+        case .finished: "No finished books yet."
+        }
     }
 
     private func openBook(_ entry: Library.Entry) {
         do {
             let book = try CoreBook(path: entry.url.path)
-            open = ReaderModel(book: book, bookID: entry.id)
+            open = ReaderModel(book: book, bookID: entry.id, lookTheme: look.pageTheme)
         } catch {
             library.error = error.localizedDescription
         }
     }
 }
 
-extension ReaderModel: Hashable {
+/// A book on the shelf: cover, title, one line of meta.
+private struct BookCell: View {
+    let entry: Library.Entry
+    @Environment(\.look) private var look
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CoverView(entry: entry)
+            Text(entry.title)
+                .font(.system(.subheadline, design: .serif, weight: .semibold))
+                .foregroundStyle(look.textColor)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+            HStack(spacing: 4) {
+                if entry.finished {
+                    Image(systemName: "checkmark").accessibilityHidden(true)
+                }
+                Text(entry.meta)
+            }
+            .font(.caption)
+            .foregroundStyle(look.secondaryColor)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// The book's own cover, or the plain cover: its title in serif on one of six muted colours
+/// picked from the title's bytes, so it is the same on every device (design/STYLE.md).
+struct CoverView: View {
+    let entry: Library.Entry
+    @Environment(\.look) private var look
+
+    nonisolated static let plainColors = ["#8c3b2e", "#3d5a6c", "#5b6b3a", "#b07a2a", "#6b4a6e", "#2b3a55"]
+
+    nonisolated static func plainColor(for title: String) -> String {
+        plainColors[title.utf8.reduce(0) { $0 + Int($1) } % plainColors.count]
+    }
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(2.0 / 3.0, contentMode: .fit)
+            .overlay {
+                if let cover = entry.cover {
+                    Image(decorative: cover, scale: 1).resizable().scaledToFill()
+                } else {
+                    ZStack(alignment: .topLeading) {
+                        Color(hex: CoverView.plainColor(for: entry.title))
+                        Text(entry.title)
+                            .font(.system(.footnote, design: .serif, weight: .semibold))
+                            .foregroundStyle(Color(hex: "#fbf8f2"))
+                            .lineLimit(5)
+                            .minimumScaleFactor(0.7)
+                            .padding(10)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+            .shadow(color: look.coverShadow, radius: 7, y: 6)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Accent fill on the track colour; the percentage is also said in words.
+struct ProgressBar: View {
+    let value: Double
+    @Environment(\.look) private var look
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(look.trackColor)
+                Capsule().fill(look.accentColor).frame(width: max(6, geo.size.width * min(1, max(0, value))))
+            }
+        }
+        .frame(height: 6)
+        .accessibilityElement()
+        .accessibilityLabel("Progress")
+        .accessibilityValue(value.formatted(.percent.precision(.fractionLength(0))))
+    }
+}
+
+extension ReaderModel: Hashable, Identifiable {
     nonisolated static func == (a: ReaderModel, b: ReaderModel) -> Bool { a === b }
     nonisolated func hash(into h: inout Hasher) { h.combine(ObjectIdentifier(self)) }
 }
@@ -153,7 +677,7 @@ struct UntitledReaderApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LibraryView()
+            LookRoot { LibraryView() }
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

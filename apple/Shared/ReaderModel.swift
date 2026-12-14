@@ -25,7 +25,10 @@ final class ReaderModel {
         didSet {
             guard settings != oldValue else { return }
             Positions.saveSettings(settings)
-            if settings.theme != oldValue.theme { SyncManager.shared.themeChanged(settings.theme) }
+            if settings.theme != oldValue.theme {
+                Positions.themeChosen = true
+                SyncManager.shared.themeChanged(settings.theme)
+            }
             book.apply(settings)
             webView.evaluateJavaScript("reader.restyle()")
         }
@@ -35,11 +38,14 @@ final class ReaderModel {
     /// This book's key for sync.
     @ObservationIgnored let syncKey: String
 
-    init(book: CoreBook, bookID: String) {
+    /// `lookTheme`: the page theme of the current look, used until someone picks a theme.
+    init(book: CoreBook, bookID: String, lookTheme: ReadingSettings.Theme? = nil) {
         self.book = book
         self.bookID = bookID
         syncKey = SyncManager.shared.positionKey(for: book, fileName: bookID)
-        settings = Positions.settings()
+        var s = Positions.settings()
+        if !Positions.themeChosen, let lookTheme { s.theme = lookTheme }
+        settings = s
         book.apply(settings)
     }
 
@@ -129,6 +135,24 @@ enum Positions {
 
     static func save(spine: Int, progression: Double, for id: String) {
         UserDefaults.standard.set("\(spine)|\(progression)", forKey: "position." + id)
+        UserDefaults.standard.set(Date.now.timeIntervalSince1970, forKey: "lastRead." + id)
+    }
+
+    /// When this book was last open on this device, for sorting the library.
+    static func lastRead(for id: String) -> Date? {
+        let t = UserDefaults.standard.double(forKey: "lastRead." + id)
+        return t > 0 ? Date(timeIntervalSince1970: t) : nil
+    }
+
+    /// Whether someone picked a page theme (here or on another device). Until then, books open
+    /// in the current look's page theme (design/STYLE.md, "Four looks").
+    static var themeChosen: Bool {
+        get {
+            if let chosen = UserDefaults.standard.object(forKey: "theme.chosen") as? Bool { return chosen }
+            // Before looks existed: a theme other than the old default was a choice.
+            return UserDefaults.standard.data(forKey: "settings") != nil && settings().theme != .paper
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "theme.chosen") }
     }
 
     static func settings() -> ReadingSettings {

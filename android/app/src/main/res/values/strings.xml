@@ -3,9 +3,29 @@
     <!-- Placeholder name until the owner has picked and checked one. -->
     <string name="app_name">Untitled Reader</string>
     <string name="library">Library</string>
-    <string name="import_epub">Import EPUB…</string>
+    <string name="add_books">Add books</string>
     <string name="add_sample">Add Sample Book</string>
-    <string name="empty">No books yet. Import an EPUB, or add the sample book.</string>
+    <string name="empty">No books yet. Add an EPUB, or try the sample book.</string>
+    <!-- Library (design/STYLE.md, "Library"): the sidebar on wide screens, segments on phones. -->
+    <string name="shelf_all">Library</string>
+    <string name="shelf_reading">Reading</string>
+    <string name="shelf_reading_now">Reading now</string>
+    <string name="shelf_finished">Finished</string>
+    <string name="shelves">Shelves</string>
+    <string name="search">Search</string>
+    <string name="search_none">No books match your search.</string>
+    <string name="reading_none">No books in progress.</string>
+    <string name="finished_none">No finished books yet.</string>
+    <string name="continue_reading">Continue reading</string>
+    <string name="books">Books</string>
+    <string name="book_new">New</string>
+    <string name="book_finished">Finished</string>
+    <string name="percent">%d%%</string>
+    <string name="more">More</string>
+    <string name="back">Back</string>
+    <string name="synced">Synced</string>
+    <string name="appearance">Appearance</string>
+    <string name="appearance_automatic">Automatic</string>
     <string name="cannot_open">Can\'t open the book</string>
     <string name="open_link">Open this link in your browser?</string>
     <string name="open">Open</string>

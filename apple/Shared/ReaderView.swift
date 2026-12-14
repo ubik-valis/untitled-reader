@@ -6,6 +6,8 @@ struct ReaderView: View {
     @State private var showsContents = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+    /// The app's look: the bars use its colours (design/STYLE.md, "Reading screen").
+    @Environment(\.look) private var look
 
     var body: some View {
         BookWebView(model: model)
@@ -68,41 +70,73 @@ struct ReaderView: View {
             Button("Library", systemImage: "chevron.backward") { dismiss() }
             #endif
             Spacer()
-            Text(model.book.info.title).font(.headline).lineLimit(1)
-                .foregroundStyle(Color(hex: style.text))
+            Text(model.book.info.title).font(.system(.headline, design: .serif)).lineLimit(1)
+                .foregroundStyle(look.textColor)
             Spacer()
             Button("Contents", systemImage: "list.bullet") { showsContents = true }
         }
         .labelStyle(.iconOnly)
-        .padding()
-        .tint(Color(hex: style.accent))
-        .background(Color(hex: style.bar))
-        .environment(\.colorScheme, model.settings.theme == .night ? .dark : .light)
+        .buttonStyle(BarButtonStyle())
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+        .tint(look.accentColor)
+        .lookSurface(.surface, in: Rectangle())
+        .environment(\.colorScheme, look.colorScheme)
     }
 
+    /// One row where it fits (STYLE.md order: previous, smaller, theme, larger, next); on a
+    /// narrow phone the theme choice gets its own row above, so all four names stay readable.
     private var bottomBar: some View {
-        HStack(spacing: 20) {
-            Button("Previous Page", systemImage: "chevron.left") { model.previous() }
-            Button("Smaller Text", systemImage: "textformat.size.smaller") {
-                model.settings.fontSize = max(12, model.settings.fontSize - 1)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Button("Previous Page", systemImage: "chevron.left") { model.previous() }
+                smallerButton
+                themePicker.fixedSize()
+                largerButton
+                Button("Next Page", systemImage: "chevron.right") { model.next() }
             }
-            Picker("Theme", selection: $model.settings.theme) {
-                ForEach(ReadingSettings.Theme.allCases, id: \.self) { t in
-                    Text(ThemeStyle.of(t).label).tag(t)
+            VStack(spacing: 4) {
+                themePicker
+                HStack {
+                    Button("Previous Page", systemImage: "chevron.left") { model.previous() }
+                    Spacer()
+                    smallerButton
+                    Spacer()
+                    largerButton
+                    Spacer()
+                    Button("Next Page", systemImage: "chevron.right") { model.next() }
                 }
             }
-            .pickerStyle(.segmented)
-            .frame(maxWidth: 240)
-            Button("Larger Text", systemImage: "textformat.size.larger") {
-                model.settings.fontSize = min(40, model.settings.fontSize + 1)
-            }
-            Button("Next Page", systemImage: "chevron.right") { model.next() }
         }
         .labelStyle(.iconOnly)
-        .padding()
-        .tint(Color(hex: style.accent))
-        .background(Color(hex: style.bar))
-        .environment(\.colorScheme, model.settings.theme == .night ? .dark : .light)
+        .buttonStyle(BarButtonStyle())
+        .padding(.horizontal)
+        .padding(.vertical, 6)
+        .tint(look.accentColor)
+        .lookSurface(.surface, in: Rectangle())
+        .environment(\.colorScheme, look.colorScheme)
+    }
+
+    private var smallerButton: some View {
+        Button("Smaller Text", systemImage: "textformat.size.smaller") {
+            model.settings.fontSize = max(12, model.settings.fontSize - 1)
+        }
+    }
+
+    private var largerButton: some View {
+        Button("Larger Text", systemImage: "textformat.size.larger") {
+            model.settings.fontSize = min(40, model.settings.fontSize + 1)
+        }
+    }
+
+    private var themePicker: some View {
+        Picker("Theme", selection: $model.settings.theme) {
+            ForEach(ReadingSettings.Theme.allCases, id: \.self) { t in
+                Text(ThemeStyle.of(t).label).tag(t)
+            }
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.large)
     }
 
     private var contents: some View {
@@ -121,6 +155,20 @@ struct ReaderView: View {
                 ToolbarItem(placement: .cancellationAction) { Button("Done") { showsContents = false } }
             }
         }
+    }
+}
+
+/// Icon buttons in the reader's bars: accent coloured, at least 44 points square.
+private struct BarButtonStyle: ButtonStyle {
+    @Environment(\.look) private var look
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.title3)
+            .foregroundStyle(look.accentColor)
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
     }
 }
 

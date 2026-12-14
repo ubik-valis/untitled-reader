@@ -5,6 +5,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
@@ -39,6 +42,9 @@ class ReaderActivity : Activity(), Sync.Listener {
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var titleView: TextView
+    private lateinit var column: LinearLayout
+    private lateinit var themes: LinearLayout
+    private lateinit var look: Look
     private val barButtons = mutableListOf<Button>()
     private val themeButtons = mutableListOf<Pair<ReadingSettings.Theme, Button>>()
     private var bookId = ""
@@ -53,22 +59,27 @@ class ReaderActivity : Activity(), Sync.Listener {
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
+        look = Look.current(this)
+        useLookTheme(look)
         super.onCreate(savedInstanceState)
         val path = intent.getStringExtra(EXTRA_PATH) ?: return finish()
         book = try {
             Book.open(path)
         } catch (e: Exception) {
             AlertDialog.Builder(this).setTitle(R.string.cannot_open).setMessage(e.localizedMessage)
-                .setPositiveButton(android.R.string.ok) { _, _ -> finish() }.setCancelable(false).show()
+                .setPositiveButton(android.R.string.ok) { _, _ -> finish() }.setCancelable(false).showIn(look)
             return
         }
         bookId = path.substringAfterLast('/')
         title = book.title
         val prefs = getSharedPreferences("reader", Context.MODE_PRIVATE)
+        // The look's page theme until someone picks one (STYLE.md, "Four looks").
         settings = ReadingSettings(
             prefs.getInt("fontSize", 19),
-            ReadingSettings.Theme.entries.firstOrNull { it.key == prefs.getString("theme", "paper") } ?: ReadingSettings.Theme.PAPER,
+            ReadingSettings.Theme.entries.firstOrNull { it.key == prefs.getString("theme", null) } ?: look.page,
         )
+        // The library lists the most recently read first.
+        prefs.edit().putLong("opened.$bookId", System.currentTimeMillis()).apply()
         book.apply(settings)
 
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -108,18 +119,25 @@ class ReaderActivity : Activity(), Sync.Listener {
         }
         topBar = buildTopBar()
         bottomBar = buildBottomBar()
-        val column = LinearLayout(this).apply {
+        column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(web, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             addView(statusRow)
         }
         val root = FrameLayout(this).apply {
-            fitsSystemWindows = true
             addView(column)
             addView(topBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP))
             addView(bottomBar, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM))
         }
         setContentView(root)
+        // Edge to edge: the page colour runs behind the system bars, the text stays clear of them.
+        edgeToEdge(Color.luminance(ThemeStyle.of(settings.theme).background) > 0.5f)
+        root.onInsets { l, t, r, b ->
+            column.setPadding(l, t, r, b)
+            topBar.setPadding(l + dp(4), t + dp(4), r + dp(4), dp(4))
+            bottomBar.setPadding(l + dp(4), dp(4), r + dp(4), b + dp(8))
+        }
+        arrangeBottomBar()
         applyColors()
 
         // The synced position is the newest from any device; otherwise this device's own.
@@ -149,7 +167,10 @@ class ReaderActivity : Activity(), Sync.Listener {
         if (theme != settings.theme) applySettings(settings.copy(theme = theme))
     }
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::bottomBar.isInitialized) arrangeBottomBar()
+    }
 
     private fun barButton(label: String, description: String, action: () -> Unit) =
         Button(this, null, android.R.attr.borderlessButtonStyle).apply {
@@ -158,6 +179,8 @@ class ReaderActivity : Activity(), Sync.Listener {
             isAllCaps = false
             minWidth = dp(48)
             minimumWidth = dp(48)
+            minHeight = dp(48)
+            minimumHeight = dp(48)
             contentDescription = description
             setOnClickListener { action() }
             barButtons += this
@@ -171,7 +194,7 @@ class ReaderActivity : Activity(), Sync.Listener {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             gravity = Gravity.CENTER
-            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            typeface = Typeface.create(Typeface.SERIF, 600, false)
         }
         return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -184,41 +207,74 @@ class ReaderActivity : Activity(), Sync.Listener {
         }
     }
 
-    /** Previous page, smaller text, the three themes, larger text, next page. */
+    /** Previous page, smaller text, the four themes, larger text, next page. */
     private fun buildBottomBar(): LinearLayout {
-        val themes = LinearLayout(this).apply {
+        themes = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             contentDescription = getString(R.string.theme)
-            for (t in ReadingSettings.Theme.entries) {
-                val b = Button(this@ReaderActivity, null, android.R.attr.borderlessButtonStyle).apply {
-                    text = ThemeStyle.of(t).label
-                    textSize = 14f
-                    isAllCaps = false
-                    minWidth = dp(64)
-                    minimumWidth = dp(64)
-                    setOnClickListener { change(settings.copy(theme = t)) }
-                }
-                themeButtons += t to b
-                addView(b)
-            }
         }
+        for (t in ReadingSettings.Theme.entries) {
+            val b = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+                text = ThemeStyle.of(t).label
+                textSize = 14f
+                isAllCaps = false
+                minWidth = dp(64)
+                minimumWidth = dp(64)
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                setPadding(dp(8), 0, dp(8), 0)
+                setOnClickListener { change(settings.copy(theme = t)) }
+                announceAsChoice { settings.theme == t }
+            }
+            themeButtons += t to b
+        }
+        barButton("‹", getString(R.string.previous_page)) { web.evaluateJavascript("reader.prev()", null) }
+        barButton("A−", getString(R.string.smaller)) { change(settings.copy(fontSize = (settings.fontSize - 1).coerceAtLeast(12))) }
+        barButton("A+", getString(R.string.larger)) { change(settings.copy(fontSize = (settings.fontSize + 1).coerceAtMost(40))) }
+        barButton("›", getString(R.string.next_page)) { web.evaluateJavascript("reader.next()", null) }
         return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
+            orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             setPadding(dp(4), dp(4), dp(4), dp(8))
-            addView(barButton("‹", getString(R.string.previous_page)) { web.evaluateJavascript("reader.prev()", null) })
-            addView(barButton("A−", getString(R.string.smaller)) { change(settings.copy(fontSize = (settings.fontSize - 1).coerceAtLeast(12))) })
-            addView(themes)
-            addView(barButton("A+", getString(R.string.larger)) { change(settings.copy(fontSize = (settings.fontSize + 1).coerceAtMost(40))) })
-            addView(barButton("›", getString(R.string.next_page)) { web.evaluateJavascript("reader.next()", null) })
         }
+    }
+
+    /**
+     * One row on wide screens (‹ A− themes A+ ›); on phones the four themes get their own row
+     * above the others, so every button keeps 48 dp and its whole word.
+     */
+    private fun arrangeBottomBar() {
+        val (prev, smaller, larger, next) = barButtons.takeLast(4)
+        val all = listOf<View>(prev, smaller, larger, next, themes) + themeButtons.map { it.second }
+        all.forEach { (it.parent as? ViewGroup)?.removeView(it) }
+        bottomBar.removeAllViews()
+        val wideBar = resources.configuration.screenWidthDp >= 600
+        val wrap = { LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT) }
+        for ((_, b) in themeButtons) {
+            themes.addView(b, if (wideBar) wrap() else LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        row.addView(prev, wrap())
+        row.addView(smaller, wrap())
+        if (wideBar) {
+            row.addView(themes, wrap())
+        } else {
+            row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            bottomBar.addView(themes, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        row.addView(larger, wrap())
+        row.addView(next, wrap())
+        bottomBar.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
     private fun showControls(show: Boolean) {
         val v = if (show) View.VISIBLE else View.GONE
         topBar.visibility = v
         bottomBar.visibility = v
+        lightSystemBars(Color.luminance(if (show) opaque(look.surface) else ThemeStyle.of(settings.theme).background) > 0.5f)
     }
 
     private fun change(new: ReadingSettings) {
@@ -235,7 +291,7 @@ class ReaderActivity : Activity(), Sync.Listener {
         web.evaluateJavascript("reader.restyle()", null)
     }
 
-    /** The theme's colours, from the core (design/STYLE.md). */
+    /** The page in the theme's colours, the bars in the look's (both from the core, design/STYLE.md). */
     private fun applyColors() {
         val style = ThemeStyle.of(settings.theme)
         window.decorView.setBackgroundColor(style.background)
@@ -243,20 +299,20 @@ class ReaderActivity : Activity(), Sync.Listener {
         statusRow.setBackgroundColor(style.background)
         chapterView.setTextColor(style.secondary)
         statusView.setTextColor(style.secondary)
-        topBar.setBackgroundColor(style.bar)
-        bottomBar.setBackgroundColor(style.bar)
-        titleView.setTextColor(style.text)
-        barButtons.forEach { it.setTextColor(style.accent) }
+        // Glass: the see-through surface over the page (Android has no blur behind views).
+        topBar.setBackgroundColor(look.surface)
+        bottomBar.setBackgroundColor(look.surface)
+        titleView.setTextColor(look.text)
+        barButtons.forEach { it.setTextColor(look.accent) }
         for ((t, b) in themeButtons) {
             val selected = t == settings.theme
             b.isSelected = selected
-            b.setTextColor(if (selected) style.bar else style.accent)
-            b.background = if (selected) {
-                android.graphics.drawable.GradientDrawable().apply { setColor(style.accent); cornerRadius = dp(16).toFloat() }
-            } else {
-                null
-            }
+            b.setTextColor(if (selected) look.onAccent else look.accent)
+            // Filled and bold when chosen, so the choice never rests on colour alone.
+            b.typeface = Typeface.create(Typeface.DEFAULT, if (selected) 600 else 400, false)
+            b.background = pressable(if (selected) rounded(look.accent, dpf(9)) else null, look, dpf(9))
         }
+        lightSystemBars(Color.luminance(if (topBar.visibility == View.VISIBLE) opaque(look.surface) else style.background) > 0.5f)
     }
 
     private fun showContents() {
@@ -265,7 +321,7 @@ class ReaderActivity : Activity(), Sync.Listener {
             .setItems(entries.map { "  ".repeat(it.depth) + it.title }.toTypedArray()) { _, i ->
                 showControls(false)
                 go(entries[i].href)
-            }.show()
+            }.showIn(look)
     }
 
     private fun load(index: Int, fragment: String) {
@@ -281,6 +337,7 @@ class ReaderActivity : Activity(), Sync.Listener {
 
     private fun updateFooter() {
         val (chapter, status) = book.status(spine, page, pages, progression)
+        getSharedPreferences("reader", Context.MODE_PRIVATE).edit().putString("chapter.$bookId", chapter).apply()
         chapterView.text = chapter
         statusView.text = status
         statusRow.contentDescription = "$chapter, $status"
@@ -296,7 +353,11 @@ class ReaderActivity : Activity(), Sync.Listener {
                 pages = m.optInt("pages", 1).coerceAtLeast(1)
                 progression = m.optDouble("progression", 0.0)
                 getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
-                    .putString("position.$bookId", "$spine|$progression").apply()
+                    .putString("position.$bookId", "$spine|$progression")
+                    // For the library: progress, chapter, and whether the last page was reached.
+                    .putFloat("progress.$bookId", book.totalProgression(spine, progression).toFloat().coerceIn(0f, 1f))
+                    .putBoolean("finished.$bookId", spine == book.spine.size - 1 && page >= pages - 1)
+                    .apply()
                 // Only a real page change goes to the other devices, not opening the book.
                 if (m.optString("type") == "page") Sync.set(positionKey, Sync.positionValue(spine, progression))
                 updateFooter()
@@ -317,7 +378,7 @@ class ReaderActivity : Activity(), Sync.Listener {
                 if (uri.scheme in setOf("http", "https", "mailto")) {
                     AlertDialog.Builder(this).setTitle(R.string.open_link).setMessage(uri.toString())
                         .setPositiveButton(R.string.open) { _, _ -> startActivity(Intent(Intent.ACTION_VIEW, uri)) }
-                        .setNegativeButton(R.string.cancel, null).show()
+                        .setNegativeButton(R.string.cancel, null).showIn(look)
                 }
             }
         }

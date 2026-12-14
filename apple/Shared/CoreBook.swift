@@ -23,6 +23,8 @@ struct BookInfo: Decodable, Sendable {
     let fixedLayout: Bool
     let spine: [SpineItem]
     let toc: [TocEntry]
+    /// The cover image's path inside the book, if it has one; its bytes come from `resource`.
+    let cover: String?
 }
 
 struct CoreError: LocalizedError {
@@ -124,14 +126,54 @@ struct ThemeStyle: Decodable, Sendable {
 
     static func of(_ theme: ReadingSettings.Theme) -> ThemeStyle {
         all.first { $0.key == theme.rawValue }
-            ?? ThemeStyle(key: "paper", label: "Paper", background: "#ffffff", text: "#1a1a1a", secondary: "#5c5c5c",
-                          link: "#1d4f91", accent: "#b0532b", bar: "#f2f2f2")
+            ?? ThemeStyle(key: "paper", label: "Paper", background: "#fbf8f2", text: "#1a1a1a", secondary: "#5a5045",
+                          link: "#1d4f91", accent: "#9a4722", bar: "#f3eee4")
     }
+}
+
+/// One of the app's looks ("Paper & Shelf": Paper, Night, Nordic, Glass) with the colours of
+/// the library, sheets and bars, from the core (`rc_looks_json`, design/STYLE.md).
+struct LookStyle: Decodable, Sendable, Equatable {
+    let key: String
+    let label: String
+    let dark: Bool
+    let glass: Bool
+    /// The page theme books open in with this look, until someone picks another.
+    let page: String
+    let background: String
+    let surface: String
+    let surfaceRaised: String
+    let selected: String
+    let text: String
+    let secondary: String
+    let accent: String
+    let onAccent: String
+    let separator: String
+    let track: String
+    let positive: String
+
+    static let all: [LookStyle] = {
+        guard let json = rc_looks_json() else { return [] }
+        defer { rc_string_free(json) }
+        return (try? JSONDecoder().decode([LookStyle].self, from: Data(String(cString: json).utf8))) ?? []
+    }()
+
+    static let fallback = LookStyle(
+        key: "paper", label: "Paper", dark: false, glass: false, page: "sepia",
+        background: "#e9e3d7", surface: "#fbf8f2", surfaceRaised: "#f3eee4", selected: "#e8dfcf",
+        text: "#2b2620", secondary: "#5a5045", accent: "#9a4722", onAccent: "#ffffff",
+        separator: "#d8ccb8", track: "#e2d8c6", positive: "#2f6b3f")
+
+    static func named(_ key: String) -> LookStyle {
+        all.first { $0.key == key } ?? all.first ?? fallback
+    }
+
+    var pageTheme: ReadingSettings.Theme { ReadingSettings.Theme(rawValue: page) ?? .sepia }
 }
 
 /// How pages look. Sent to the core, which serves them to the page script as CSS variables.
 struct ReadingSettings: Equatable, Codable, Sendable {
-    enum Theme: String, Codable, CaseIterable, Sendable { case paper, sepia, night }
+    enum Theme: String, Codable, CaseIterable, Sendable { case paper, sepia, night, nordic }
     var fontSize: Double = 19
     var theme: Theme = .paper
 

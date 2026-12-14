@@ -315,7 +315,8 @@ object Sync {
     private fun applyTheme(h: Long) {
         val synced = Core.syncGet(h, THEME_KEY) ?: return
         val theme = ReadingSettings.Theme.entries.firstOrNull { it.key == synced } ?: return
-        if (readerPrefs.getString("theme", ReadingSettings.Theme.PAPER.key) == theme.key) return
+        // Not yet chosen on this device (null): the look's page theme shows, so a synced one still applies.
+        if (readerPrefs.getString("theme", null) == theme.key) return
         readerPrefs.edit().putString("theme", theme.key).apply()
         main.post { listeners.toList().forEach { it.themeChanged(theme) } }
     }

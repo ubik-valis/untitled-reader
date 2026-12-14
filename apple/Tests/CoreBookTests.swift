@@ -32,8 +32,51 @@ import Testing
         let s = book.status(spine: 1, page: 3, pages: 12, progression: 0.5)
         #expect(s.chapter == "Chapter 2")
         #expect(s.status.hasPrefix("Page 4 of 12 · "))
-        #expect(ThemeStyle.all.map(\.label) == ["Paper", "Sepia", "Night"])
-        #expect(ThemeStyle.of(.night).accent == "#e18154")
+        #expect(ThemeStyle.all.map(\.label) == ["Paper", "Sepia", "Night", "Nordic"])
+        #expect(ThemeStyle.all.map(\.key) == ReadingSettings.Theme.allCases.map(\.rawValue))
+        #expect(ThemeStyle.of(.night).accent == "#e8956b")
+        #expect(ThemeStyle.of(.nordic).background == "#eef1ea")
+    }
+
+    @Test func looksComeFromTheCore() throws {
+        #expect(LookStyle.all.map(\.key) == ["paper", "night", "nordic", "glass"])
+        #expect(LookStyle.named("night").dark)
+        #expect(LookStyle.named("glass").glass)
+        #expect(LookStyle.named("paper").pageTheme == .sepia)
+        #expect(LookStyle.named("glass").pageTheme == .sepia)
+        #expect(LookStyle.named("night").pageTheme == .night)
+        #expect(LookStyle.named("nordic").pageTheme == .nordic)
+        #expect(LookStyle.named("paper").accent == "#9a4722")
+        // Every look the setting offers is one the core knows.
+        for choice in AppearanceChoice.allCases where choice != .automatic {
+            #expect(LookStyle.all.contains { $0.key == choice.rawValue })
+        }
+    }
+
+    @Test @MainActor func appearanceResolvesTheLook() {
+        #expect(AppearanceChoice.automatic.look(colorScheme: .light, reduceTransparency: false).key == "paper")
+        #expect(AppearanceChoice.automatic.look(colorScheme: .dark, reduceTransparency: false).key == "night")
+        #expect(AppearanceChoice.nordic.look(colorScheme: .dark, reduceTransparency: false).key == "nordic")
+        #expect(AppearanceChoice.glass.look(colorScheme: .light, reduceTransparency: false).key == "glass")
+        #expect(AppearanceChoice.glass.look(colorScheme: .light, reduceTransparency: true).key == "paper")
+        #expect(AppearanceChoice.automatic.colorScheme == nil)
+        #expect(AppearanceChoice.night.colorScheme == .dark)
+    }
+
+    @Test func plainCoverColourIsStable() {
+        // Sum of UTF-8 bytes modulo 6 (design/STYLE.md, Shapes and spacing).
+        let sum = "Abc".utf8.reduce(0) { $0 + Int($1) }  // 65 + 98 + 99 = 262, 262 % 6 = 4
+        #expect(sum % 6 == 4)
+        #expect(CoverView.plainColor(for: "Abc") == "#6b4a6e")
+    }
+
+    @Test func libraryProgressMatchesTheCore() throws {
+        let book = try sample()
+        let sizes = book.info.spine.map(\.size)
+        for (spine, p) in [(0, 0.0), (5, 0.3), (20, 0.5), (39, 1.0)] {
+            let mine = Library.totalProgression(sizes: sizes, spine: spine, progression: p)
+            #expect(abs(mine - book.totalProgression(spine: spine, progression: p)) < 1e-9)
+        }
     }
 
     @Test func settingsChangeTheStyleSheet() throws {

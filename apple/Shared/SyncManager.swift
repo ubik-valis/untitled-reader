@@ -181,6 +181,7 @@ final class SyncManager {
             if o.newerApp == true { status = "Another device uses a newer version of the app; update to sync everything." }
             if let raw = core?.get("setting/theme"), let theme = ReadingSettings.Theme(rawValue: raw) {
                 var s = Positions.settings()
+                Positions.themeChosen = true
                 if s.theme != theme {
                     s.theme = theme
                     Positions.saveSettings(s)

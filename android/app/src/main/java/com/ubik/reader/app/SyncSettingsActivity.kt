@@ -2,12 +2,17 @@ package com.ubik.reader.app
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.res.ColorStateList
+import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.text.InputType
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -29,18 +34,24 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
     private lateinit var syncNow: Button
     private lateinit var statusView: TextView
 
+    private lateinit var look: Look
+
     /** Set by Connect and Sync now, so the library-changed question follows the user's own tap. */
     private var waitingForResult = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        look = Look.current(this)
+        useLookTheme(look)
         super.onCreate(savedInstanceState)
         title = getString(R.string.sync)
-        val accent = getColor(R.color.accent)
+        val accent = look.accent
+        val tint = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()), intArrayOf(look.accent, look.secondary))
 
         fun label(textId: Int, field: View) = TextView(this).apply {
             text = getString(textId)
             textSize = 14f
-            setPadding(0, dp(16), 0, 0)
+            setTextColor(look.text)
+            setPadding(0, dp(16), 0, dp(4))
             labelFor = field.id
         }
 
@@ -49,19 +60,41 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
             hint = hintText
             inputType = type
             isSingleLine = true
+            textSize = 15f
+            setTextColor(look.text)
+            setHintTextColor(look.secondary)
+            minHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            background = rounded(opaque(look.surfaceRaised), dpf(9), look.separator, dp(1))
         }
 
-        fun button(textId: Int, action: () -> Unit) = Button(this, null, android.R.attr.borderlessButtonStyle).apply {
+        fun button(textId: Int, filled: Boolean, action: () -> Unit) = Button(this).apply {
             text = getString(textId)
-            textSize = 16f
+            textSize = 15f
             isAllCaps = false
-            setTextColor(accent)
+            stateListAnimator = null
             minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(18), 0, dp(18), 0)
+            val r = dpf(9)
+            // Faded while it can't be used (Sync now before connecting, both while syncing).
+            val color = if (filled) look.onAccent else accent
+            setTextColor(ColorStateList(arrayOf(intArrayOf(-android.R.attr.state_enabled), intArrayOf()), intArrayOf(withAlpha(color, 0x80), color)))
+            background = pressable(if (filled) rounded(look.accent, r) else rounded(0, r, look.separator, dp(1)), look, r)
             setOnClickListener { action() }
         }
 
-        off = RadioButton(this).apply { id = View.generateViewId(); text = getString(R.string.sync_off); minHeight = dp(48) }
-        webdav = RadioButton(this).apply { id = View.generateViewId(); text = getString(R.string.sync_webdav); minHeight = dp(48) }
+        fun option(textId: Int) = RadioButton(this).apply {
+            id = View.generateViewId()
+            text = getString(textId)
+            textSize = 15f
+            setTextColor(look.text)
+            buttonTintList = tint
+            minHeight = dp(48)
+        }
+
+        off = option(R.string.sync_off)
+        webdav = option(R.string.sync_webdav)
         val choice = RadioGroup(this).apply {
             contentDescription = getString(R.string.sync)
             addView(off)
@@ -72,8 +105,8 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
         password = field("", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         user.setAutofillHints(View.AUTOFILL_HINT_USERNAME)
         password.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
-        connect = button(R.string.sync_connect) { connect() }
-        syncNow = button(R.string.sync_now) {
+        connect = button(R.string.sync_connect, true) { connect() }
+        syncNow = button(R.string.sync_now, false) {
             waitingForResult = true
             Sync.syncSoon()
         }
@@ -81,36 +114,83 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
             orientation = LinearLayout.VERTICAL
             addView(label(R.string.sync_address, address))
             addView(address)
-            addView(TextView(this@SyncSettingsActivity).apply { text = getString(R.string.sync_nextcloud_note); textSize = 13f })
+            addView(TextView(this@SyncSettingsActivity).apply {
+                text = getString(R.string.sync_nextcloud_note)
+                textSize = 13f
+                setTextColor(look.secondary)
+                setPadding(0, dp(4), 0, 0)
+            })
             addView(label(R.string.sync_user, user))
             addView(user)
             addView(label(R.string.sync_password, password))
             addView(password)
             addView(LinearLayout(this@SyncSettingsActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(8), 0, 0)
+                setPadding(0, dp(16), 0, 0)
                 addView(connect)
-                addView(syncNow)
+                addView(syncNow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(12) })
             })
         }
         statusView = TextView(this).apply {
             textSize = 14f
+            setTextColor(look.secondary)
             setPadding(0, dp(16), 0, 0)
             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
         }
+        // Header: back to the library and the screen's title in serif (STYLE.md, "Type").
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            addView(Button(this@SyncSettingsActivity).apply {
+                text = "‹"
+                textSize = 22f
+                isAllCaps = false
+                stateListAnimator = null
+                minWidth = dp(48)
+                minimumWidth = dp(48)
+                minHeight = dp(48)
+                minimumHeight = dp(48)
+                setPadding(0, 0, 0, 0)
+                setTextColor(accent)
+                background = pressable(null, look, dpf(24))
+                contentDescription = getString(R.string.back)
+                setOnClickListener { finish() }
+            })
+            addView(TextView(this@SyncSettingsActivity).apply {
+                text = getString(R.string.sync)
+                textSize = 28f
+                setTextColor(look.text)
+                typeface = Typeface.create(Typeface.SERIF, 600, false)
+                isAccessibilityHeading = true
+                setPadding(dp(4), 0, 0, 0)
+            })
+        }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), dp(16), dp(24), dp(24))
-            addView(TextView(this@SyncSettingsActivity).apply { text = getString(R.string.sync_explain); textSize = 15f })
+            setPadding(dp(24), dp(8), dp(24), dp(24))
+            addView(header)
+            addView(TextView(this@SyncSettingsActivity).apply {
+                text = getString(R.string.sync_explain)
+                textSize = 15f
+                setTextColor(look.text)
+                setPadding(0, dp(12), 0, dp(8))
+            })
             addView(choice)
             addView(fields)
             addView(statusView)
         }
         val scroll = ScrollView(this).apply {
-            fitsSystemWindows = true
+            clipToPadding = false
+            background = ColorDrawable(look.surface)
             addView(column, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        setContentView(scroll)
+        val root = FrameLayout(this).apply {
+            background = ColorDrawable(look.background)
+            addView(scroll)
+        }
+        setContentView(root)
+        edgeToEdge(!look.dark)
+        root.onInsets(ime = true) { l, t, r, b -> scroll.setPadding(l, t, r, b) }
 
         address.setText(Sync.address)
         user.setText(Sync.user)
@@ -133,8 +213,6 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
         Sync.removeListener(this)
         super.onStop()
     }
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     /** WebDAV fields only with WebDAV chosen; Sync now only once connected. */
     private fun showFields() {
@@ -191,7 +269,7 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
                     Sync.turnOff()
                     if (activity is SyncSettingsActivity) activity.off.isChecked = true
                 }
-                .show()
+                .showIn(Look.current(activity))
         }
     }
 }

@@ -1,8 +1,12 @@
 //! The Linux app: a GTK 4 window with the library and the reading view. WebKitGTK shows one
 //! chapter at a time; every readerbook:// request is answered by the core from inside the book,
 //! and nothing else loads. The shared page script turns pages and reports back. Sync
-//! (docs/SYNC.md) runs on a worker thread; see sync.rs.
+//! (docs/SYNC.md) runs on a worker thread; see sync.rs. The library is in library.rs, the
+//! "Paper & Shelf" looks in appearance.rs and look.rs (design/STYLE.md).
 
+mod appearance;
+mod library;
+mod look;
 mod message;
 mod state;
 mod sync;
@@ -20,7 +24,7 @@ use reader_core::{Book, Settings};
 use webkit::prelude::*;
 
 use message::Message;
-use state::{State, SyncMode};
+use state::{Look, State, SyncMode, Theme};
 
 const APP_ID: &str = "com.ubik.untitledreader";
 const SCHEME: &str = "readerbook";
@@ -37,6 +41,15 @@ struct Reader {
     /// The open book's sync key ([`book_key`]).
     sync_key: String,
     sync: SyncRun,
+    /// The look on screen, from the Appearance setting and the desktop.
+    look: Look,
+    desktop: appearance::Desktop,
+    /// Keeps the desktop's settings changes coming.
+    portal: Option<gio::SignalSubscription>,
+    shelf: library::Shelf,
+    /// The window's width, and whether the library is one column.
+    width: i32,
+    narrow: bool,
 }
 
 /// Sync as it runs in this window.
@@ -48,6 +61,8 @@ struct SyncRun {
     /// runs it holds the session's lock, and reading from it would block the window.
     values: std::collections::BTreeMap<String, String>,
     running: bool,
+    /// The last sync worked (the sidebar shows "Synced").
+    ok: bool,
     /// Asked for while a sync was running: sync again when it's done.
     again: bool,
     join_library: bool,
@@ -82,16 +97,17 @@ const LIBRARY_QUESTION: &str = "This folder holds a different library. Sync with
 struct Ui {
     window: gtk::ApplicationWindow,
     stack: gtk::Stack,
-    list: gtk::ListBox,
+    lib: library::LibraryUi,
     web: webkit::WebView,
     chapter: gtk::Label,
     status: gtk::Label,
     reader_bar: gtk::Box,
     contents: gtk::Button,
     bottom_bar: gtk::Box,
-    theme_buttons: Vec<(state::Theme, gtk::ToggleButton)>,
+    theme_buttons: Vec<(Theme, gtk::ToggleButton)>,
+    /// The library's header bar buttons: Add books; Sync and the menu.
     library_bar: gtk::Box,
-    sync_button: gtk::Button,
+    library_end: gtk::Box,
     css: gtk::CssProvider,
 }
 
@@ -114,13 +130,21 @@ fn build(app: &gtk::Application) {
     let header = gtk::HeaderBar::new();
     window.set_titlebar(Some(&header));
 
+    // Library: Add books on the left; Sync and the menu (Add Sample Book, Preferences) on the right.
     let library_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let import = gtk::Button::with_label("Import EPUB…");
-    let sample = gtk::Button::with_label("Add Sample Book");
+    let import = text_button("Add books", "Add books");
+    import.set_tooltip_text(Some("Add books (Ctrl+O)"));
     library_bar.append(&import);
-    library_bar.append(&sample);
+    let menu = gio::Menu::new();
+    menu.append(Some("Add Sample Book"), Some("app.add-sample"));
+    menu.append(Some("Preferences"), Some("app.preferences"));
+    let menu_button = gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).primary(true).tooltip_text("Main menu").build();
+    menu_button.update_property(&[gtk::accessible::Property::Label("Main menu")]);
     let sync_button = text_button("Sync", "Sync");
-    header.pack_end(&sync_button);
+    let library_end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    library_end.append(&sync_button);
+    library_end.append(&menu_button);
+    header.pack_end(&library_end);
     header.pack_start(&library_bar);
 
     // Top bar (in the window's title bar on desktop): Library, the title, Contents.
@@ -134,7 +158,7 @@ fn build(app: &gtk::Application) {
     header.pack_end(&contents);
 
     // Bottom bar, shown on a tap in the middle of the page: previous page, smaller text, the
-    // three themes, larger text, next page (design/STYLE.md).
+    // four themes, larger text, next page (design/STYLE.md).
     let bottom_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bottom_bar.add_css_class("reader-bar");
     bottom_bar.set_halign(gtk::Align::Fill);
@@ -149,8 +173,8 @@ fn build(app: &gtk::Application) {
     let themes = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     themes.update_property(&[gtk::accessible::Property::Label("Theme")]);
     let mut theme_buttons = Vec::new();
-    for t in state::Theme::ALL {
-        let b = gtk::ToggleButton::with_label(reader_core::Theme::parse(t.key()).label());
+    for t in Theme::ALL {
+        let b = gtk::ToggleButton::with_label(t.label());
         b.add_css_class("theme");
         if let Some((_, first)) = theme_buttons.first() {
             b.set_group(Some(first));
@@ -164,9 +188,7 @@ fn build(app: &gtk::Application) {
     bottom_bar.append(&inner);
     bottom_bar.set_visible(false);
 
-    let list = gtk::ListBox::new();
-    list.set_placeholder(Some(&gtk::Label::new(Some("No books yet. Import an EPUB, or add the sample book."))));
-    let scroller = gtk::ScrolledWindow::builder().child(&list).vexpand(true).build();
+    let lib = library::build();
 
     let web = make_web_view();
     web.set_vexpand(true);
@@ -190,7 +212,7 @@ fn build(app: &gtk::Application) {
     reading.append(&status_row);
 
     let stack = gtk::Stack::new();
-    stack.add_named(&scroller, Some("library"));
+    stack.add_named(&lib.page, Some("library"));
     stack.add_named(&reading, Some("reader"));
     window.set_child(Some(&stack));
 
@@ -198,7 +220,7 @@ fn build(app: &gtk::Application) {
     gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     let shared: Shared = Rc::new((
-        Ui { window: window.clone(), stack, list, web: web.clone(), chapter, status, reader_bar, contents: contents.clone(), bottom_bar, theme_buttons, library_bar, sync_button: sync_button.clone(), css },
+        Ui { window: window.clone(), stack, lib, web: web.clone(), chapter, status, reader_bar, contents: contents.clone(), bottom_bar, theme_buttons, library_bar, library_end, css },
         RefCell::new(Reader {
             book: None,
             book_id: String::new(),
@@ -209,6 +231,12 @@ fn build(app: &gtk::Application) {
             state: State::load(),
             sync_key: String::new(),
             sync: SyncRun::default(),
+            look: Look::Paper,
+            desktop: appearance::Desktop::default(),
+            portal: None,
+            shelf: library::Shelf::All,
+            width: 900,
+            narrow: false,
         }),
     ));
 
@@ -218,17 +246,11 @@ fn build(app: &gtk::Application) {
     let s = shared.clone();
     import.connect_clicked(move |_| pick_files(&s));
     let s = shared.clone();
-    sample.connect_clicked(move |_| {
-        if let Some(path) = sample_path() {
-            copy_in(&s, &path);
-        }
-        reload(&s);
-    });
+    shared.0.lib.empty_add.connect_clicked(move |_| pick_files(&s));
     let s = shared.clone();
-    shared.0.list.connect_row_activated(move |_, row| {
-        let name = row.widget_name().to_string();
-        open_book(&s, &books_folder().join(name));
-    });
+    shared.0.lib.empty_sample.connect_clicked(move |_| add_sample(&s));
+    library::connect(&shared);
+    add_actions(app, &shared);
     let s = shared.clone();
     back.connect_clicked(move |_| close_book(&s));
     let s = shared.clone();
@@ -246,8 +268,12 @@ fn build(app: &gtk::Application) {
     for (t, b) in &shared.0.theme_buttons {
         let (s, t) = (shared.clone(), *t);
         b.connect_toggled(move |b| {
-            if b.is_active() && s.1.borrow().state.theme != t {
-                change(&s, |st| st.theme = t);
+            let current = {
+                let r = s.1.borrow();
+                r.state.page_theme(r.look)
+            };
+            if b.is_active() && current != t {
+                change(&s, |st| st.theme = Some(t));
                 record(&s, THEME_KEY, t.key());
             }
         });
@@ -271,11 +297,43 @@ fn build(app: &gtk::Application) {
         glib::ControlFlow::Continue
     });
 
-    apply_colors(&shared);
-    reload(&shared);
+    appearance::watch(&shared);
+    appearance::apply(&shared);
+    library::reload(&shared);
+    library::show_sync_status(&shared);
     window.present();
     open_session(&shared);
     start_sync(&shared, Why::Auto);
+}
+
+/// A menu item or shortcut: its name, what it does and its keys.
+type AppAction = (&'static str, Box<dyn Fn(&Shared)>, &'static [&'static str]);
+
+/// Menu items and shortcuts: Ctrl+O adds books, Ctrl+F searches, Ctrl+, opens Preferences.
+fn add_actions(app: &gtk::Application, shared: &Shared) {
+    let in_library = |s: &Shared| s.0.stack.visible_child_name().as_deref() == Some("library");
+    let actions: [AppAction; 4] = [
+        ("add-books", Box::new(move |s: &Shared| if in_library(s) { pick_files(s) }), &["<Control>o"]),
+        ("add-sample", Box::new(move |s: &Shared| if in_library(s) { add_sample(s) }), &[]),
+        ("preferences", Box::new(|s: &Shared| appearance::show_preferences(s)), &["<Control>comma"]),
+        ("search", Box::new(move |s: &Shared| if in_library(s) { s.0.lib.search.grab_focus(); }), &["<Control>f"]),
+    ];
+    for (name, run, accels) in actions {
+        let action = gio::SimpleAction::new(name, None);
+        let s = shared.clone();
+        action.connect_activate(move |_, _| run(&s));
+        app.add_action(&action);
+        if !accels.is_empty() {
+            app.set_accels_for_action(&format!("app.{name}"), accels);
+        }
+    }
+}
+
+fn add_sample(shared: &Shared) {
+    if let Some(path) = sample_path() {
+        copy_in(shared, &path);
+    }
+    library::reload(shared);
 }
 
 fn text_button(text: &str, label: &str) -> gtk::Button {
@@ -377,7 +435,7 @@ fn pick_files(shared: &Shared) {
     filter.set_name(Some("EPUB books"));
     let filters = gio::ListStore::new::<gtk::FileFilter>();
     filters.append(&filter);
-    let dialog = gtk::FileDialog::builder().title("Import EPUB").filters(&filters).build();
+    let dialog = gtk::FileDialog::builder().title("Add books").filters(&filters).build();
     let s = shared.clone();
     dialog.open_multiple(Some(&shared.0.window), gio::Cancellable::NONE, move |result| {
         if let Ok(files) = result {
@@ -387,7 +445,7 @@ fn pick_files(shared: &Shared) {
                 }
             }
         }
-        reload(&s);
+        library::reload(&s);
     });
 }
 
@@ -406,57 +464,6 @@ fn copy_in(shared: &Shared, source: &Path) {
     }
 }
 
-fn reload(shared: &Shared) {
-    let list = &shared.0.list;
-    while let Some(row) = list.row_at_index(0) {
-        list.remove(&row);
-    }
-    let names: Vec<String> = std::fs::read_dir(books_folder())
-        .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.to_lowercase().ends_with(".epub")).collect())
-        .unwrap_or_default();
-    let mut books: Vec<(String, String)> = names.into_iter().map(|n| (title_of(&books_folder().join(&n)), n)).collect();
-    books.sort_by_key(|(title, _)| title.to_lowercase());
-    for (title, name) in books {
-        let title = title.as_str();
-        let label = gtk::Label::new(Some(title));
-        label.set_xalign(0.0);
-        label.set_margin_top(12);
-        label.set_margin_bottom(12);
-        label.set_margin_start(16);
-        let row = gtk::ListBoxRow::new();
-        row.set_child(Some(&label));
-        row.set_widget_name(&name);
-        row.update_property(&[gtk::accessible::Property::Label(title)]);
-        list.append(&row);
-    }
-}
-
-/// The book's own title, or its file name when it has none.
-fn title_of(path: &Path) -> String {
-    book_info(path).0
-}
-
-/// The book's title (as [`title_of`]) and its identifier (empty when it has none). They are
-/// kept by file name, size and date, so each book is opened only once.
-fn book_info(path: &Path) -> (String, String) {
-    thread_local! {
-        static INFO: RefCell<std::collections::HashMap<String, (String, String)>> = RefCell::default();
-    }
-    let meta = std::fs::metadata(path).ok();
-    let modified = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-    let key = format!("{}|{}|{}", path.display(), meta.map_or(0, |m| m.len()), modified);
-    if let Some(known) = INFO.with(|t| t.borrow().get(&key).cloned()) {
-        return known;
-    }
-    let book = path.to_str().and_then(|p| Book::open_path(p, ORIGIN).ok());
-    let own = book.as_ref().map(|b| b.meta.title.trim().to_string()).unwrap_or_default();
-    let identifier = book.map(|b| b.meta.identifier.clone()).unwrap_or_default();
-    let title = if own.is_empty() { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { own };
-    let info = (title, identifier);
-    INFO.with(|t| t.borrow_mut().insert(key, info.clone()));
-    info
-}
-
 fn alert(shared: &Shared, title: &str, detail: &str) {
     let dialog = gtk::AlertDialog::builder().message(title).detail(detail).build();
     dialog.show(Some(&shared.0.window));
@@ -471,22 +478,31 @@ fn open_book(shared: &Shared, path: &Path) {
     let id = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let (spine, progression) = {
         let mut r = shared.1.borrow_mut();
-        book.set_settings(Settings::parse(&r.state.core_settings()));
         r.book = Some(book.clone());
         r.book_id = id.clone();
+        book.set_settings(page_settings(&r));
         // The synced position is the newest from any device; otherwise this computer's own.
         let key = book_key(&book.meta.identifier, &id);
         let synced = if r.sync.running { r.sync.values.get(&key).cloned() } else { r.sync.session.as_ref().and_then(|s| s.get(&key)) };
         let synced = synced.and_then(|v| parse_position(&v)).map(|(s, p)| (s as usize, p));
         r.sync_key = key;
+        // Read now: first in the library from here on.
+        let mut record = r.state.read.get(&id).cloned().unwrap_or(state::ReadRecord { when: 0, total: 0.0, finished: false, chapter: String::new() });
+        record.when = now_secs();
+        r.state.read.insert(id.clone(), record);
         synced.or_else(|| r.state.positions.get(&id).copied()).unwrap_or((0, 0.0))
     };
     shared.0.window.set_title(Some(&book.meta.title));
     shared.0.stack.set_visible_child_name("reader");
+    // Out of the way while reading, also for screen readers.
+    shared.0.lib.page.set_visible(false);
     shared.0.library_bar.set_visible(false);
-    shared.0.sync_button.set_visible(false);
+    shared.0.library_end.set_visible(false);
     shared.0.reader_bar.set_visible(true);
     shared.0.contents.set_visible(true);
+    if shared.1.borrow().look.glass() {
+        appearance::apply(shared);
+    }
     load(shared, spine.min(book.meta.spine.len().saturating_sub(1)), &format!("rp={progression}"));
     eprintln!("opened in {:.1} ms", started.elapsed().as_secs_f64() * 1000.0);
 }
@@ -499,12 +515,17 @@ fn close_book(shared: &Shared) {
         r.book = None;
     }
     shared.0.window.set_title(Some("Untitled Reader"));
+    shared.0.lib.page.set_visible(true);
     shared.0.stack.set_visible_child_name("library");
     shared.0.reader_bar.set_visible(false);
     shared.0.contents.set_visible(false);
     shared.0.bottom_bar.set_visible(false);
     shared.0.library_bar.set_visible(true);
-    shared.0.sync_button.set_visible(true);
+    shared.0.library_end.set_visible(true);
+    library::reload(shared);
+    if shared.1.borrow().look.glass() {
+        appearance::apply(shared);
+    }
     start_sync(shared, Why::Auto);
 }
 
@@ -532,40 +553,23 @@ fn change(shared: &Shared, f: impl FnOnce(&mut State)) {
         let mut r = shared.1.borrow_mut();
         f(&mut r.state);
         r.state.save();
-        if let Some(b) = &r.book {
-            b.set_settings(Settings::parse(&r.state.core_settings()));
-        }
     }
-    apply_colors(shared);
+    appearance::apply(shared);
+    restyle(shared);
+}
+
+/// The page picks up new settings without reloading.
+fn restyle(shared: &Shared) {
     shared.0.web.evaluate_javascript("reader.restyle()", None, None, gio::Cancellable::NONE, |_| {});
 }
 
-/// The theme's colours come from the core, like on every other platform (design/STYLE.md).
-fn apply_colors(shared: &Shared) {
-    let theme = shared.1.borrow().state.theme;
-    let p = reader_core::Theme::parse(theme.key()).palette();
-    let light = reader_core::Theme::Paper.palette().accent;
-    shared.0.css.load_from_string(&format!(
-        "@define-color accent_bg_color {light}; @define-color accent_color {light};\
-         .reader-page {{ background: {bg}; }}\
-         .reader-status {{ color: {sec}; background: {bg}; font-size: 0.8em; padding: 4px 24px 8px 24px; }}\
-         .reader-bar {{ background: {bar}; padding: 6px 8px 10px 8px; }}\
-         .reader-bar button {{ color: {accent}; background: none; border: none; box-shadow: none; min-width: 40px; }}\
-         .reader-bar button.theme {{ border-radius: 14px; padding-left: 14px; padding-right: 14px; }}\
-         .reader-bar button.theme:checked {{ background: {accent}; color: {bar}; }}",
-        bg = p.background,
-        sec = p.secondary,
-        bar = p.bar,
-        accent = p.accent,
-    ));
-    if let Ok(rgba) = gtk::gdk::RGBA::parse(p.background) {
-        shared.0.web.set_background_color(&rgba);
-    }
-    for (t, b) in &shared.0.theme_buttons {
-        if *t == theme && !b.is_active() {
-            b.set_active(true);
-        }
-    }
+/// The core's page settings: text size and the page theme (the picked one, else the look's).
+fn page_settings(r: &Reader) -> Settings {
+    Settings::parse(&r.state.core_settings(r.look))
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 fn show_contents(shared: &Shared) {
@@ -616,6 +620,10 @@ fn handle(shared: &Shared, m: Message) {
                 }
                 let total = r.book.as_ref().map(|b| b.total_progression(spine, p)).unwrap_or(0.0);
                 let chapter = r.book.as_ref().map(|b| b.chapter_title(spine)).unwrap_or_default();
+                let last = r.book.as_ref().map_or(0, |b| b.meta.spine.len().saturating_sub(1));
+                let finished = spine >= last && r.page + 1 >= r.pages;
+                let id = r.book_id.clone();
+                r.state.read.insert(id, state::ReadRecord { when: now_secs(), total, finished, chapter: chapter.clone() });
                 (chapter, reader_core::style::status_line(r.page, r.pages, total))
             };
             shared.0.chapter.set_text(&text.0);
@@ -722,6 +730,7 @@ fn start_sync(shared: &Shared, why: Why) {
             return;
         }
         r.sync.running = true;
+        r.sync.ok = false;
         r.sync.last_auto = Some(Instant::now());
         sync::Job {
             session,
@@ -733,6 +742,8 @@ fn start_sync(shared: &Shared, why: Why) {
     };
     if why == Why::User {
         set_sync_status(shared, "Syncing…");
+    } else {
+        library::show_sync_status(shared);
     }
     let s = shared.clone();
     glib::spawn_future_local(async move {
@@ -745,6 +756,7 @@ fn finish_sync(shared: &Shared, done: sync::Done) {
     let (again, ask, success) = {
         let mut r = shared.1.borrow_mut();
         r.sync.running = false;
+        r.sync.ok = matches!(&done.outcome, Outcome::Done(report) if !report.newer_app);
         let again = std::mem::take(&mut r.sync.again);
         if r.sync.session.is_none() {
             // Turned off meanwhile.
@@ -790,7 +802,7 @@ fn after_sync(shared: &Shared) {
         for (file, &(spine, progression)) in &r.state.positions {
             let path = books_folder().join(file);
             if path.exists() {
-                let identifier = book_info(&path).1;
+                let identifier = library::book_info(&path).identifier;
                 session.set_if_absent(&book_key(&identifier, file), &position_value(spine as u32, progression), 0);
             }
         }
@@ -800,10 +812,10 @@ fn after_sync(shared: &Shared) {
     let values = shared.1.borrow().sync.session.as_ref().map(|s| s.values()).unwrap_or_default();
     shared.1.borrow_mut().sync.values = values;
     let current = shared.1.borrow().state.theme;
-    if let Some(theme) = theme.as_deref().and_then(|v| state::Theme::ALL.into_iter().find(|t| t.key() == v))
-        && theme != current
+    if let Some(theme) = theme.as_deref().and_then(|v| Theme::ALL.into_iter().find(|t| t.key() == v))
+        && Some(theme) != current
     {
-        change(shared, |st| st.theme = theme);
+        change(shared, |st| st.theme = Some(theme));
     }
 }
 
@@ -830,6 +842,8 @@ fn update_sync_dialog(shared: &Shared) {
     if let Some(button) = r.sync.sync_now.as_ref().and_then(|w| w.upgrade()) {
         button.set_sensitive(r.sync.session.is_some());
     }
+    drop(r);
+    library::show_sync_status(shared);
 }
 
 /// "This folder holds a different library. Sync with it?"

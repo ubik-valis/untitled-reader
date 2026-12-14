@@ -24,6 +24,8 @@ To add it to your app menu, copy the folders into `~/.local`:
     cp -r bin share ~/.local/
 
 The app keeps its books and settings in `~/.local/share/untitled-reader`.
+**Preferences** (in the header bar's menu, or Ctrl+,) picks the Appearance: Automatic (light or
+dark like your desktop), Paper, Night, Nordic or Glass.
 **Sync** (in the library's header bar) is off until you turn it on. It syncs reading positions
 and the theme through a folder or a WebDAV server you choose; the WebDAV password is kept by
 your desktop's keyring (Secret Service), never in a file.

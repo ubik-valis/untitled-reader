@@ -13,6 +13,12 @@ class Book private constructor(private var handle: Long) : Closeable {
 
     /** The book's own identifier (ISBN, UUID, …), empty when it has none; names its synced position. */
     val identifier: String
+
+    /** The authors, in the book's order; may be empty. */
+    val authors: List<String>
+
+    /** The cover picture's path inside the book (for [resource]), or null. */
+    val cover: String?
     val spine: List<String>
     val toc: List<TocEntry>
 
@@ -20,6 +26,9 @@ class Book private constructor(private var handle: Long) : Closeable {
         val json = JSONObject(Core.metadataJson(handle) ?: "{}")
         title = json.optString("title")
         identifier = json.optString("identifier")
+        val a = json.optJSONArray("authors") ?: JSONArray()
+        authors = (0 until a.length()).map { a.optString(it).trim() }.filter { it.isNotEmpty() }
+        cover = if (json.isNull("cover")) null else json.optString("cover").ifEmpty { null }
         val s = json.optJSONArray("spine") ?: JSONArray()
         spine = (0 until s.length()).map { s.getJSONObject(it).getString("href") }
         val flat = mutableListOf<TocEntry>()
@@ -76,7 +85,7 @@ class Book private constructor(private var handle: Long) : Closeable {
 
 /** How pages look; the same keys and limits as core/src/settings.rs. */
 data class ReadingSettings(val fontSize: Int = 19, val theme: Theme = Theme.PAPER) {
-    enum class Theme(val key: String) { PAPER("paper"), SEPIA("sepia"), NIGHT("night") }
+    enum class Theme(val key: String) { PAPER("paper"), SEPIA("sepia"), NIGHT("night"), NORDIC("nordic") }
 
     val coreString get() = "font_size=$fontSize;theme=${theme.key}"
 }

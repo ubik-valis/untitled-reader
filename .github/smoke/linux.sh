@@ -16,13 +16,13 @@ pid=$!
 shot library 5
 press "Add Sample Book"
 shot library-with-book
-click 48 73  # the first library row (AT-SPI reports wrong positions for rows under Xvfb)
+press "A Long Sample Book" 318,288  # the sample's cover; the fallback is where it sits in a 900 px window
 shot opened 6
 click 860 500; shot next-page
 click 860 500; shot next-page-2
 xdotool mousemove 450 500 keydown --delay 0 Right keyup Right 2>/dev/null; shot key-right
 click 450 500; shot middle-tap-shows-bar
-press "Sepia"; press "Larger text" 594,943; press "Larger text" 594,943; shot sepia-larger 3
+press "Sepia"; press "Larger text" 621,943; press "Larger text" 621,943; shot sepia-larger 3
 press "Night"; shot night 2
 click 450 300; shot middle-tap-hides-bar
 press "Contents"; shot contents
@@ -33,6 +33,7 @@ kill "$pid"; wait "$pid" 2>/dev/null
 "$app" >> "$out/app.log" 2>&1 &
 pid=$!
 sleep 4
-click 48 73  # the first library row (AT-SPI reports wrong positions for rows under Xvfb)
+shot library-continue
+press "Open" 820,262  # Open on the Continue reading card
 shot resumed 6
 kill "$pid"
