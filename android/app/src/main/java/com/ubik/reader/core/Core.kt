@@ -55,6 +55,22 @@ object Core {
      * call it off the main thread. Returns JSON, see session.rs `Outcome::json`.
      */
     external fun syncRunWebDav(handle: Long, url: String, user: String, password: String, now: Long, bridge: HttpBridge): String?
+
+    /**
+     * The WebDAV providers people pick from, as JSON
+     * `[{"id","name","needsServer","userLabel","help","documented"}]` (core/src/sync/setup.rs).
+     */
+    external fun syncPresetsJson(): String?
+
+    /** The address for a provider: `{"ok":true,"address":…}` or `{"ok":false,"message":…}`. */
+    external fun syncPresetAddress(id: String, server: String, user: String): String?
+
+    /**
+     * Tests a WebDAV place before it is saved: writes, reads and removes one test file in this
+     * device's own folder. `{"ok":true,"createOnly":…}` or `{"ok":false,"message":…}`.
+     * Blocks: call it off the main thread.
+     */
+    external fun syncCheckWebDav(handle: Long, url: String, user: String, password: String, bridge: HttpBridge): String?
 }
 
 /**

@@ -117,6 +117,19 @@ pub struct SyncSettings {
     pub user: String,
 }
 
+impl SyncSettings {
+    /// Both sync with the same place (same folder, or same address). When the place changes,
+    /// this computer joins the library there (`Session::join_library`).
+    pub fn same_place(&self, other: &SyncSettings) -> bool {
+        self.mode == other.mode
+            && match self.mode {
+                SyncMode::Off => true,
+                SyncMode::Folder => self.folder == other.folder,
+                SyncMode::WebDav => self.url == other.url,
+            }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct State {
     pub font_size: u32,
@@ -346,6 +359,21 @@ mod tests {
         assert!(!s.serialize().contains("two"));
         // Older files without sync lines load with sync off.
         assert_eq!(State::parse("font_size=20\ntheme=night\n").sync.mode, SyncMode::Off);
+    }
+
+    #[test]
+    fn a_new_place_is_noticed() {
+        let folder = SyncSettings { mode: SyncMode::Folder, folder: "/home/a/Dropbox/Reader".into(), url: "https://x.example/".into(), ..SyncSettings::default() };
+        assert!(folder.same_place(&folder.clone()));
+        // The address doesn't matter for a folder.
+        assert!(folder.same_place(&SyncSettings { url: String::new(), ..folder.clone() }));
+        assert!(!folder.same_place(&SyncSettings { folder: "/home/a/Nextcloud/Reader".into(), ..folder.clone() }));
+        assert!(!folder.same_place(&SyncSettings { mode: SyncMode::WebDav, ..folder.clone() }));
+        let off = SyncSettings { mode: SyncMode::Off, ..folder.clone() };
+        assert!(!off.same_place(&folder));
+        let dav = SyncSettings { mode: SyncMode::WebDav, ..folder.clone() };
+        assert!(dav.same_place(&SyncSettings { user: "other".into(), folder: String::new(), ..dav.clone() }));
+        assert!(!dav.same_place(&SyncSettings { url: "https://y.example/".into(), ..dav.clone() }));
     }
 
     #[test]

@@ -194,6 +194,29 @@ function Type-Into($name, $text) {
   [System.Windows.Forms.SendKeys]::SendWait($text)
   Write-Host "typed into $name"
 }
+# Picks an entry of a drop-down list (ComboBox) by name: opens it, selects the entry, closes it.
+# If the entry can't be found, the last one is chosen with the keyboard.
+function Choose($combo, $item) {
+  $e = Find $combo ([System.Windows.Automation.ControlType]::ComboBox)
+  if (-not $e) { return }
+  $ec = $null
+  if ($e.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$ec)) { try { $ec.Expand() } catch {} }
+  Start-Sleep 1
+  $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, $item)
+  $i = $null
+  try { $i = (Window).FindFirst([System.Windows.Automation.TreeScope]::Descendants, $c) } catch {}
+  $o = $null
+  if ($i -and $i.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$o)) {
+    $o.Select(); Write-Host "chose $item"
+  } else {
+    if ($ec) { try { $ec.Collapse() } catch {} }
+    $e.SetFocus(); Start-Sleep -Milliseconds 300
+    [System.Windows.Forms.SendKeys]::SendWait('%{DOWN}'); Start-Sleep -Milliseconds 500
+    [System.Windows.Forms.SendKeys]::SendWait('{END}{ENTER}'); Write-Host "chose the last entry of $combo with the keyboard"
+  }
+  Start-Sleep -Milliseconds 500
+  if ($ec) { try { if ($ec.Current.ExpandCollapseState -ne [System.Windows.Automation.ExpandCollapseState]::Collapsed) { $ec.Collapse() } } catch {} }
+}
 function Texts {
   $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text)
   ((Window).FindAll([System.Windows.Automation.TreeScope]::Descendants, $c) | ForEach-Object { $_.Current.Name }) -join ' | '
@@ -204,6 +227,8 @@ if ($Dav) {
   Press 'Sync'
   Shot 'sync-page'
   Press 'WebDAV'
+  # The provider list starts at Nextcloud; the test server is "Other WebDAV server" (the last entry).
+  Choose 'Provider' 'Other WebDAV server'
   Type-Into 'Server address' $Dav
   Type-Into 'User name' 'smoke'
   Type-Into 'Password' 'smoke-only-password'

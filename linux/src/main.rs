@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use gtk::prelude::*;
 use gtk::{gio, glib};
 use reader_core::sync::session::{Outcome, Session, THEME_KEY, book_key, parse_position, position_value};
+use reader_core::sync::setup::Check;
 use reader_core::{Book, Settings};
 use webkit::prelude::*;
 
@@ -886,41 +887,65 @@ enum Choice {
     WebDav { url: String, user: String, password: String },
 }
 
-/// **Connect**: checks and saves the settings, then syncs at once.
-fn connect(shared: &Shared, choice: Choice) -> Result<(), String> {
+/// Settings that passed the checks in [`plan`], to be tested and then saved by [`commit`].
+struct Plan {
+    settings: state::SyncSettings,
+    target: sync::Target,
+    /// Typed in the dialog: goes to the Secret Service with the first sync.
+    new_password: Option<String>,
+    /// For the connection test: the typed or remembered password; `None` uses the stored one.
+    test_password: Option<String>,
+}
+
+/// Checks what the dialog asks for. Saves nothing.
+fn plan(shared: &Shared, choice: Choice) -> Result<Plan, String> {
+    let mut r = shared.1.borrow_mut();
+    let old = r.state.sync.clone();
+    let mut new = old.clone();
+    let mut new_password = None;
+    let mut same_account = false;
+    match choice {
+        Choice::Folder(folder) => {
+            let folder = folder.ok_or("Choose a folder first.")?;
+            let folder = folder.to_str().filter(|f| state::one_line(f)).ok_or("This folder's name can't be used. Choose another folder.")?.to_string();
+            new.mode = SyncMode::Folder;
+            new.folder = folder;
+        }
+        Choice::WebDav { url, user, password } => {
+            let url = url.trim().to_string();
+            let user = user.trim().to_string();
+            sync::check_address(&url)?;
+            if !state::one_line(&user) {
+                return Err("The user name can't be used.".into());
+            }
+            same_account = old.mode == SyncMode::WebDav && old.url == url && old.user == user;
+            if !password.is_empty() {
+                new_password = Some(password);
+            } else if !user.is_empty() && !same_account {
+                return Err("Enter the password.".into());
+            }
+            new.mode = SyncMode::WebDav;
+            new.url = url;
+            new.user = user;
+        }
+    }
+    if !state::valid_device(&new.device) {
+        new.device = state::new_device().ok_or("This computer can't make a name for sync.")?;
+        // Kept (and saved with the settings), so another try tests under the same name.
+        r.state.sync.device = new.device.clone();
+    }
+    let target = sync_target(&new).ok_or("Choose a folder first.")?;
+    let test_password = new_password.clone().or_else(|| if same_account { r.sync.memory_password.clone() } else { None });
+    Ok(Plan { settings: new, target, new_password, test_password })
+}
+
+/// Saves settings that passed the connection test, then syncs at once. A new place joins the
+/// library there, so this computer's positions go up again.
+fn commit(shared: &Shared, plan: Plan) -> Result<(), String> {
     {
         let mut r = shared.1.borrow_mut();
         let old = r.state.sync.clone();
-        let mut new = old.clone();
-        let mut new_password = None;
-        match choice {
-            Choice::Folder(folder) => {
-                let folder = folder.ok_or("Choose a folder first.")?;
-                let folder = folder.to_str().filter(|f| state::one_line(f)).ok_or("This folder's name can't be used. Choose another folder.")?.to_string();
-                new.mode = SyncMode::Folder;
-                new.folder = folder;
-            }
-            Choice::WebDav { url, user, password } => {
-                let url = url.trim().to_string();
-                let user = user.trim().to_string();
-                sync::check_address(&url)?;
-                if !state::one_line(&user) {
-                    return Err("The user name can't be used.".into());
-                }
-                let same_account = old.mode == SyncMode::WebDav && old.url == url && old.user == user;
-                if !password.is_empty() {
-                    new_password = Some(password);
-                } else if !user.is_empty() && !same_account {
-                    return Err("Enter the password.".into());
-                }
-                new.mode = SyncMode::WebDav;
-                new.url = url;
-                new.user = user;
-            }
-        }
-        if !state::valid_device(&new.device) {
-            new.device = state::new_device().ok_or("This computer can't make a name for sync.")?;
-        }
+        let new = plan.settings;
         let session = match &r.sync.session {
             Some(s) => s.clone(),
             None => {
@@ -929,16 +954,19 @@ fn connect(shared: &Shared, choice: Choice) -> Result<(), String> {
                 Arc::new(s)
             }
         };
-        if new_password.is_some() || new.mode != SyncMode::WebDav || new.url != old.url || new.user != old.user {
+        if plan.new_password.is_some() || new.mode != SyncMode::WebDav || new.url != old.url || new.user != old.user {
             r.sync.memory_password = None;
         }
-        if let Some(p) = new_password {
+        if let Some(p) = plan.new_password {
             r.sync.new_password = Some((sync::keyring::ticket(), p));
         } else if old.mode == SyncMode::WebDav && (new.mode != SyncMode::WebDav || new.user.is_empty()) {
             // No password is needed any more: remove the saved one.
             r.sync.new_password = None;
             let ticket = sync::keyring::ticket();
             drop(gio::spawn_blocking(move || sync::keyring::clear(ticket)));
+        }
+        if !new.same_place(&old) {
+            r.sync.join_library = true;
         }
         r.state.sync = new;
         r.state.save();
@@ -949,8 +977,67 @@ fn connect(shared: &Shared, choice: Choice) -> Result<(), String> {
     Ok(())
 }
 
+/// The parts of the Sync dialog the connection test changes.
+#[derive(Clone)]
+struct Tester {
+    /// Turned off while the test runs.
+    form: gtk::Box,
+    connect: gtk::Button,
+    spinner: gtk::Spinner,
+    message: gtk::Label,
+    password: gtk::PasswordEntry,
+}
+
+impl Tester {
+    fn busy(&self, on: bool) {
+        self.form.set_sensitive(!on);
+        self.spinner.set_visible(on);
+        self.spinner.set_spinning(on);
+        if on {
+            self.say("Testing the connection…");
+        } else {
+            self.connect.grab_focus();
+        }
+    }
+
+    fn say(&self, text: &str) {
+        self.message.set_text(text);
+        self.message.set_visible(!text.is_empty());
+    }
+}
+
+/// **Connect** and **Use**: tests the place off the main thread; saves and syncs only if it
+/// works, otherwise says what to change and saves nothing.
+fn test_and_connect(shared: &Shared, choice: Choice, ui: &Tester) {
+    let plan = match plan(shared, choice) {
+        Ok(p) => p,
+        Err(e) => return ui.say(&e),
+    };
+    let password_saved = matches!(&plan.target, sync::Target::WebDav { user, .. } if !user.is_empty());
+    let (device, target, password) = (plan.settings.device.clone(), plan.target.clone(), plan.test_password.clone());
+    ui.busy(true);
+    let (s, ui) = (shared.clone(), ui.clone());
+    glib::spawn_future_local(async move {
+        let result = gio::spawn_blocking(move || sync::check(&device, &target, password)).await.unwrap_or_else(|_| Check::Problem("The test stopped unexpectedly. Try again.".into()));
+        ui.busy(false);
+        let saved = match result {
+            Check::Works { .. } => commit(&s, plan),
+            Check::Problem(message) => Err(message),
+        };
+        match saved {
+            Ok(()) => {
+                ui.say("");
+                ui.password.set_text("");
+                ui.password.set_placeholder_text(password_saved.then_some("Saved"));
+            }
+            Err(e) => ui.say(&e),
+        }
+    });
+}
+
 /// The Sync dialog, opened from the library.
 fn show_sync(shared: &Shared) {
+    use reader_core::sync::setup::{self, PRESETS};
     let settings = shared.1.borrow().state.sync.clone();
     let dialog = gtk::Window::builder().title("Sync").transient_for(&shared.0.window).modal(true).default_width(480).resizable(false).build();
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
@@ -966,6 +1053,17 @@ fn show_sync(shared: &Shared) {
         l
     };
     body.append(&wrapped("Syncs your reading positions and theme between your devices through storage you choose. Books are not copied."));
+    // Everything the connection test turns off while it runs.
+    let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    body.append(&form);
+
+    // Cloud folders found on this computer, filled in below: one click to use one.
+    let found_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    found_box.set_visible(false);
+    let found_title = wrapped("Cloud folders on this computer");
+    found_title.add_css_class("caption");
+    found_box.append(&found_title);
+    form.append(&found_box);
 
     // Off, Folder or WebDAV.
     let choices = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -978,7 +1076,7 @@ fn show_sync(shared: &Shared) {
     for c in [&off, &folder, &webdav] {
         choices.append(c);
     }
-    body.append(&choices);
+    form.append(&choices);
 
     // Folder: one a cloud app keeps in sync.
     let chosen: Rc<RefCell<Option<PathBuf>>> = Rc::new(RefCell::new((!settings.folder.is_empty()).then(|| PathBuf::from(&settings.folder))));
@@ -990,9 +1088,9 @@ fn show_sync(shared: &Shared) {
     let choose = gtk::Button::with_label("Choose Folder…");
     folder_box.append(&folder_label);
     folder_box.append(&choose);
-    body.append(&folder_box);
+    form.append(&folder_box);
 
-    // WebDAV: address, user name and password.
+    // WebDAV: the provider, then what it needs (docs/SYNC.md, "Providers").
     let grid = gtk::Grid::builder().row_spacing(8).column_spacing(12).build();
     let field = |row: i32, title: &str, entry: &gtk::Widget| {
         let l = gtk::Label::new(Some(title));
@@ -1001,24 +1099,87 @@ fn show_sync(shared: &Shared) {
         entry.update_property(&[gtk::accessible::Property::Label(title)]);
         grid.attach(&l, 0, row, 1, 1);
         grid.attach(entry, 1, row, 1, 1);
+        l
     };
-    let address = gtk::Entry::builder().text(settings.url.as_str()).placeholder_text("https://cloud.example.org/remote.php/dav/files/NAME/Reader/").input_purpose(gtk::InputPurpose::Url).build();
+    let names: Vec<&str> = PRESETS.iter().map(|p| p.name).collect();
+    let provider = gtk::DropDown::from_strings(&names);
+    let (initial, initial_server) = sync::match_preset(&settings.url, &settings.user);
+    provider.set_selected(PRESETS.iter().position(|p| p.id == initial.id).unwrap_or(0) as u32);
+    let server = gtk::Entry::builder().text(initial_server.as_str()).placeholder_text("cloud.example.com").input_purpose(gtk::InputPurpose::Url).build();
     let user = gtk::Entry::builder().text(settings.user.as_str()).build();
     let password = gtk::PasswordEntry::builder().show_peek_icon(true).build();
     if settings.mode == SyncMode::WebDav && !settings.user.is_empty() {
         password.set_placeholder_text(Some("Saved"));
     }
-    field(0, "Address", address.upcast_ref());
-    field(1, "User name", user.upcast_ref());
-    field(2, "Password", password.upcast_ref());
-    let note = wrapped("For Nextcloud, create an app password under Settings → Security.");
-    note.add_css_class("dim-label");
+    let address = gtk::Entry::builder().text(settings.url.as_str()).placeholder_text("https://cloud.example.org/remote.php/dav/files/NAME/Reader/").input_purpose(gtk::InputPurpose::Url).build();
+    field(0, "Provider", provider.upcast_ref());
+    let server_title = field(1, "Server", server.upcast_ref());
+    let user_title = field(2, "User name", user.upcast_ref());
+    field(3, "Password", password.upcast_ref());
+    let address_title = field(4, "Address", address.upcast_ref());
+    // The address a provider's fields make, shown so people can see where sync goes.
+    let preview = wrapped("");
+    preview.add_css_class("dim-label");
+    preview.set_selectable(true);
+    let help = wrapped("");
+    help.add_css_class("dim-label");
     let keyring_note = wrapped(&format!("{}. The password is kept until the app closes.", sync::NO_KEYRING));
     let webdav_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
     webdav_box.append(&grid);
-    webdav_box.append(&note);
+    webdav_box.append(&preview);
+    webdav_box.append(&help);
     webdav_box.append(&keyring_note);
-    body.append(&webdav_box);
+    form.append(&webdav_box);
+
+    let current = {
+        let provider = provider.clone();
+        move || PRESETS.get(provider.selected() as usize).unwrap_or(&PRESETS[0])
+    };
+    // The fields follow the provider: a server only when it needs one, its name for the user.
+    let last_address = Rc::new(RefCell::new(String::new()));
+    let show_preset = {
+        let (current, server, user, address, preview, help, last_address) = (current.clone(), server.clone(), user.clone(), address.clone(), preview.clone(), help.clone(), last_address.clone());
+        move || {
+            let p = current();
+            let other = p.id == "webdav";
+            server_title.set_visible(p.needs_server() && !other);
+            server.set_visible(p.needs_server() && !other);
+            address_title.set_visible(other);
+            address.set_visible(other);
+            user_title.set_text(p.user_label);
+            user.update_property(&[gtk::accessible::Property::Label(p.user_label)]);
+            help.set_text(p.help);
+            let made = if other { None } else { p.address_for(&server.text(), &user.text()).ok() };
+            preview.set_visible(made.is_some());
+            if let Some(a) = made {
+                preview.set_text(&format!("Address: {a}"));
+                *last_address.borrow_mut() = a;
+            } else if other && address.text().is_empty() {
+                // Switching to "Other": start from the address the provider made.
+                address.set_text(&last_address.borrow());
+            }
+        }
+    };
+    show_preset();
+    let s = show_preset.clone();
+    provider.connect_selected_notify(move |_| s());
+    for e in [&server, &user] {
+        let s = show_preset.clone();
+        e.connect_changed(move |_| s());
+    }
+
+    // The connection test's progress and its answer, next to the fields.
+    let test_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let spinner = gtk::Spinner::new();
+    spinner.update_property(&[gtk::accessible::Property::Label("Testing the connection")]);
+    spinner.set_visible(false);
+    let message = wrapped("");
+    message.set_hexpand(true);
+    message.set_visible(false);
+    message.set_selectable(true);
+    test_row.append(&spinner);
+    test_row.append(&message);
+    body.append(&test_row);
 
     // Connect, Sync now, and the status line.
     let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -1027,10 +1188,11 @@ fn show_sync(shared: &Shared) {
     let sync_now = gtk::Button::with_label("Sync now");
     buttons.append(&connect_button);
     buttons.append(&sync_now);
-    body.append(&buttons);
+    form.append(&buttons);
     let status = wrapped("");
     body.append(&status);
     dialog.set_child(Some(&body));
+    let tester = Tester { form: form.clone(), connect: connect_button.clone(), spinner, message, password: password.clone() };
 
     match settings.mode {
         SyncMode::Off => off.set_active(true),
@@ -1038,11 +1200,12 @@ fn show_sync(shared: &Shared) {
         SyncMode::WebDav => webdav.set_active(true),
     }
     let show_parts = {
-        let (folder, webdav, folder_box, webdav_box, connect_button) = (folder.clone(), webdav.clone(), folder_box.clone(), webdav_box.clone(), connect_button.clone());
+        let (folder, webdav, folder_box, webdav_box, connect_button, tester) = (folder.clone(), webdav.clone(), folder_box.clone(), webdav_box.clone(), connect_button.clone(), tester.clone());
         move || {
             folder_box.set_visible(folder.is_active());
             webdav_box.set_visible(webdav.is_active());
             connect_button.set_sensitive(folder.is_active() || webdav.is_active());
+            tester.say("");
         }
     };
     show_parts();
@@ -1056,6 +1219,43 @@ fn show_sync(shared: &Shared) {
             turn_off(&s);
         }
     });
+
+    // Fill in the cloud folders; looking reads a few config files, so not on the main thread.
+    {
+        let (s, found_box, chosen, label, folder, tester) = (shared.clone(), found_box.clone(), chosen.clone(), folder_label.clone(), folder.clone(), tester.clone());
+        glib::spawn_future_local(async move {
+            let found = gio::spawn_blocking(setup::find_folders_here).await.unwrap_or_default();
+            for f in found {
+                let place = f.path.join(setup::FOLDER);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                text.set_hexpand(true);
+                let name = gtk::Label::new(Some(&f.name));
+                name.set_xalign(0.0);
+                let path = gtk::Label::new(Some(&f.path.display().to_string()));
+                path.set_xalign(0.0);
+                path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                path.add_css_class("dim-label");
+                path.set_tooltip_text(Some(&format!("Syncs in {}", place.display())));
+                text.append(&name);
+                text.append(&path);
+                let use_button = gtk::Button::with_label("Use");
+                use_button.set_valign(gtk::Align::Center);
+                use_button.update_property(&[gtk::accessible::Property::Label(&format!("Use {}", f.name)), gtk::accessible::Property::Description(&f.path.display().to_string())]);
+                row.append(&text);
+                row.append(&use_button);
+                found_box.append(&row);
+                let (s, chosen, label, folder, tester) = (s.clone(), chosen.clone(), label.clone(), folder.clone(), tester.clone());
+                use_button.connect_clicked(move |_| {
+                    label.set_text(&place.display().to_string());
+                    *chosen.borrow_mut() = Some(place.clone());
+                    folder.set_active(true);
+                    test_and_connect(&s, Choice::Folder(Some(place.clone())), &tester);
+                });
+                found_box.set_visible(true);
+            }
+        });
+    }
 
     let (s, d, label, chosen_) = (shared.clone(), dialog.clone(), folder_label.clone(), chosen.clone());
     choose.connect_clicked(move |_| {
@@ -1077,24 +1277,20 @@ fn show_sync(shared: &Shared) {
     });
 
     let s = shared.clone();
-    let (folder_, address_, user_, password_) = (folder.clone(), address.clone(), user.clone(), password.clone());
+    let (folder_, address_, server_, user_, tester_) = (folder.clone(), address.clone(), server.clone(), user.clone(), tester.clone());
     connect_button.connect_clicked(move |_| {
         let choice = if folder_.is_active() {
             Choice::Folder(chosen.borrow().clone())
         } else {
-            Choice::WebDav { url: address_.text().to_string(), user: user_.text().to_string(), password: password_.text().to_string() }
+            let p = current();
+            let typed = if p.id == "webdav" { address_.text() } else { server_.text() };
+            let url = match p.address_for(&typed, &user_.text()) {
+                Ok(url) => url,
+                Err(e) => return tester_.say(e),
+            };
+            Choice::WebDav { url, user: user_.text().to_string(), password: tester_.password.text().to_string() }
         };
-        password_.set_text("");
-        match connect(&s, choice) {
-            Ok(()) => {
-                if folder_.is_active() {
-                    password_.set_placeholder_text(None);
-                } else if !user_.text().trim().is_empty() {
-                    password_.set_placeholder_text(Some("Saved"));
-                }
-            }
-            Err(e) => set_sync_status(&s, &e),
-        }
+        test_and_connect(&s, choice, &tester_);
     });
     let s = shared.clone();
     sync_now.connect_clicked(move |_| start_sync(&s, Why::User));

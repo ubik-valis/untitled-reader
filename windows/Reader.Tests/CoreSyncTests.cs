@@ -136,4 +136,80 @@ public class CoreSyncTests
         }
         finally { Directory.Delete(dir, true); }
     }
+
+    // ---- Easy setup (core/src/sync/setup.rs)
+
+    [Fact]
+    public void PresetsComeFromTheCore()
+    {
+        var presets = CoreSync.Presets();
+        var nextcloud = Assert.Single(presets, p => p.Id == "nextcloud");
+        Assert.True(nextcloud.NeedsServer);
+        Assert.False(nextcloud.IsOther);
+        Assert.NotEmpty(nextcloud.Help);
+        var hetzner = Assert.Single(presets, p => p.Id == "hetzner");
+        Assert.False(hetzner.NeedsServer);
+        Assert.True(Assert.Single(presets, p => p.IsOther).NeedsServer);
+
+        var address = CoreSync.PresetAddress("nextcloud", "https://cloud.example.com/", "anna m");
+        Assert.True(address.Ok, address.Message);
+        Assert.Equal("https://cloud.example.com/remote.php/dav/files/anna%20m/Reader/", address.Address);
+        Assert.Equal("http://127.0.0.1:8081/Reader/", CoreSync.PresetAddress(SyncPreset.OtherId, "http://127.0.0.1:8081/Reader", "").Address);
+        var missing = CoreSync.PresetAddress("nextcloud", "", "anna");
+        Assert.False(missing.Ok);
+        Assert.NotEmpty(missing.Message);
+        Assert.False(CoreSync.PresetAddress("no-such-provider", "x", "y").Ok);
+    }
+
+    [Fact]
+    public void SetupJsonIsReadCarefully()
+    {
+        var presets = SyncPreset.ParseList("""[{"id":"a","name":"A","needsServer":true,"userLabel":"","help":"h","documented":false},{"id":""},3]""");
+        var a = Assert.Single(presets);
+        Assert.Equal("User name", a.UserLabel);
+        Assert.True(a.NeedsServer);
+        Assert.Empty(SyncPreset.ParseList("not json"));
+        Assert.Empty(SyncPreset.ParseList(null));
+
+        var found = FoundFolder.ParseList("""[{"provider":"onedrive","name":"OneDrive","root":"C:\\Users\\a\\OneDrive","path":"C:\\Users\\a\\OneDrive\\Reader"},{"name":"no path"}]""");
+        var f = Assert.Single(found);
+        Assert.Equal("onedrive", f.Provider);
+        Assert.Equal(@"C:\Users\a\OneDrive\Reader", f.Path);
+        Assert.Empty(FoundFolder.ParseList("{}"));
+
+        Assert.True(SetupAnswer.Parse("""{"ok":true,"createOnly":true}""").CreateOnly);
+        var problem = SetupAnswer.Parse("""{"ok":false,"error":"address","message":"Use https"}""");
+        Assert.False(problem.Ok);
+        Assert.Equal("Use https", problem.Message);
+        Assert.False(SetupAnswer.Parse(null).Ok);
+        Assert.NotEmpty(SetupAnswer.Parse("[]").Message);
+    }
+
+    [Fact]
+    public void FindingFoldersNeverFails()
+    {
+        foreach (var f in CoreSync.FindFolders())
+        {
+            Assert.NotEmpty(f.Name);
+            Assert.EndsWith("Reader", f.Path);
+        }
+    }
+
+    [Fact]
+    public void AFolderIsTestedBeforeItIsUsed()
+    {
+        var dir = TempFolder();
+        try
+        {
+            using var device = Device(dir, "laptop");
+            var cloud = Path.Combine(dir, "cloud");
+            Directory.CreateDirectory(cloud);
+            var works = device.CheckFolder(cloud);
+            Assert.True(works.Ok, works.Message);
+            // The test file is gone again; only this device's own folder may remain.
+            Assert.Empty(Directory.GetFiles(cloud, "*.tmp", SearchOption.AllDirectories));
+            Assert.True(device.RunFolder(cloud, CoreSync.NowMs).Ok);
+        }
+        finally { Directory.Delete(dir, true); }
+    }
 }

@@ -14,32 +14,54 @@ internal sealed class SyncPage : Grid
     private readonly Window window;
     private readonly State state;
     private readonly SyncManager sync;
+    private readonly Palette look;
 
     private readonly RadioButton off = new() { Content = "Off", GroupName = "SyncMode" };
     private readonly RadioButton folder = new() { Content = "Folder", GroupName = "SyncMode" };
     private readonly RadioButton webDav = new() { Content = "WebDAV", GroupName = "SyncMode" };
     private readonly StackPanel folderPanel = new() { Spacing = 8 };
     private readonly TextBlock folderPath = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true };
+    // Cloud folders found on this computer (OneDrive, Dropbox, …), offered at the top.
+    private readonly StackPanel suggestions = new() { Spacing = 8, Visibility = Visibility.Collapsed };
+    private readonly StackPanel suggestionRows = new() { Spacing = 8 };
+    private readonly List<Button> useButtons = new();
+    private List<FoundFolder> found = new();
     private readonly StackPanel webDavPanel = new() { Spacing = 12 };
-    private readonly TextBox address = new()
+    // The WebDAV providers from the core; "Other WebDAV server" shows the full address field.
+    private readonly List<SyncPreset> presets;
+    private readonly ComboBox provider = new() { Header = "Provider", MinWidth = 280 };
+    private readonly TextBox server = new()
     {
-        Header = "Server address",
-        PlaceholderText = "https://cloud.example.org/remote.php/dav/files/NAME/Reader/",
+        Header = "Server",
+        PlaceholderText = "cloud.example.com",
         IsSpellCheckEnabled = false,
         IsTextPredictionEnabled = false,
     };
+    private readonly TextBox address = new()
+    {
+        Header = "Server address",
+        PlaceholderText = "https://nas.example.org/Reader/",
+        IsSpellCheckEnabled = false,
+        IsTextPredictionEnabled = false,
+    };
+    private readonly TextBlock help = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBox user = new() { Header = "User name", IsSpellCheckEnabled = false, IsTextPredictionEnabled = false };
     private readonly PasswordBox password = new() { Header = "Password" };
     private readonly Button connect = new() { Content = "Connect" };
     private readonly Button syncNow = new() { Content = "Sync now" };
+    private readonly ProgressRing checking = new() { Width = 20, Height = 20, IsActive = false, Visibility = Visibility.Collapsed };
+    // What the connection test found, next to the fields; separate from the sync status below.
+    private readonly TextBlock problem = new() { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
     private readonly TextBlock status = new() { TextWrapping = TextWrapping.Wrap };
     private string chosenFolder = "";
+    private bool busy;
 
     public SyncPage(Window window, State state, SyncManager sync, Palette look, Action back)
     {
         this.window = window;
         this.state = state;
         this.sync = sync;
+        this.look = look;
         // The look's colours (design/STYLE.md, "Look: Paper & Shelf").
         look.Apply(this);
         Background = Palette.Brush(look.Surface);
@@ -80,6 +102,24 @@ internal sealed class SyncPage : Grid
             Foreground = Palette.Brush(look.Secondary),
         });
 
+        // Found cloud folders: one click creates the "Reader" folder inside, tests it, saves and syncs.
+        var suggestionsTitle = new TextBlock
+        {
+            Text = "Found on this computer",
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = Palette.Brush(look.Text),
+        };
+        AutomationProperties.SetHeadingLevel(suggestionsTitle, AutomationHeadingLevel.Level2);
+        suggestions.Children.Add(suggestionsTitle);
+        suggestions.Children.Add(new TextBlock
+        {
+            Text = "Sync uses a folder called \u201CReader\u201D inside the one you pick.",
+            TextWrapping = TextWrapping.Wrap,
+            Foreground = Palette.Brush(look.Secondary),
+        });
+        suggestions.Children.Add(suggestionRows);
+        body.Children.Add(suggestions);
+
         var modes = new StackPanel { Spacing = 4 };
         AutomationProperties.SetName(modes, "Sync with");
         modes.Children.Add(off);
@@ -94,19 +134,40 @@ internal sealed class SyncPage : Grid
         folderPanel.Children.Add(choose);
         body.Children.Add(folderPanel);
 
+        presets = CoreSync.Presets();
+        if (!presets.Any(p => p.IsOther)) presets.Add(SyncPreset.Other);
+        foreach (var p in presets)
+        {
+            var item = new ComboBoxItem { Content = p.Name, Tag = p.Id };
+            AutomationProperties.SetName(item, p.Name);
+            provider.Items.Add(item);
+        }
+        AutomationProperties.SetName(provider, "Provider");
+        provider.SelectionChanged += (_, _) => PresetChosen();
+        help.Foreground = Palette.Brush(look.Secondary);
+        webDavPanel.Children.Add(provider);
+        webDavPanel.Children.Add(server);
         webDavPanel.Children.Add(address);
         webDavPanel.Children.Add(user);
         webDavPanel.Children.Add(password);
-        webDavPanel.Children.Add(new TextBlock { Text = "For Nextcloud, create an app password under Settings → Security.", TextWrapping = TextWrapping.Wrap, Foreground = Palette.Brush(look.Secondary) });
+        webDavPanel.Children.Add(help);
         body.Children.Add(webDavPanel);
+
+        problem.Foreground = Palette.Brush(look.Text);
+        AutomationProperties.SetLiveSetting(problem, AutomationLiveSetting.Assertive);
+        body.Children.Add(problem);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         connect.Style = (Style)Application.Current.Resources["AccentButtonStyle"];
         connect.CornerRadius = syncNow.CornerRadius = new CornerRadius(Palette.ControlRadius);
-        foreach (var box in new Control[] { address, user, password }) box.CornerRadius = new CornerRadius(Palette.ControlRadius);
-        connect.Click += (_, _) => Connect();
+        foreach (var box in new Control[] { provider, server, address, user, password }) box.CornerRadius = new CornerRadius(Palette.ControlRadius);
+        connect.Click += async (_, _) => await ConnectAsync();
         syncNow.Click += (_, _) => sync.Run(user: true);
+        checking.Foreground = Palette.Brush(look.Accent);
+        checking.VerticalAlignment = VerticalAlignment.Center;
+        AutomationProperties.SetName(checking, "Checking the connection");
         buttons.Children.Add(connect);
+        buttons.Children.Add(checking);
         buttons.Children.Add(syncNow);
         body.Children.Add(buttons);
 
@@ -125,6 +186,7 @@ internal sealed class SyncPage : Grid
         folder.Checked += (_, _) => ModeChosen();
         webDav.Checked += (_, _) => ModeChosen();
         sync.Changed += ShowStatus;
+        _ = FindFoldersAsync();
     }
 
     /// <summary>Stops following sync's status; call when the window replaces this screen.</summary>
@@ -137,16 +199,99 @@ internal sealed class SyncPage : Grid
         (s.Mode switch { SyncMode.Folder => folder, SyncMode.WebDav => webDav, _ => off }).IsChecked = true;
         chosenFolder = s.Folder;
         folderPath.Text = s.Folder.Length > 0 ? s.Folder : "No folder chosen.";
+        // The provider picked last time; older settings with an address were "Other".
+        var id = s.Preset is { Length: > 0 } p && presets.Any(x => x.Id == p) ? p
+            : s.Address.Length > 0 ? SyncPreset.OtherId : presets[0].Id;
+        provider.SelectedIndex = presets.FindIndex(x => x.Id == id);
+        server.Text = s.Server ?? "";
         address.Text = s.Address;
         user.Text = s.User;
         password.Password = "";
         password.PlaceholderText = s.Mode == SyncMode.WebDav && Passwords.Has(s.User) ? "Saved" : "";
+        ShowProblem("");
+        PresetChosen();
+        ShowSuggestions();
         UpdatePanels();
         ShowStatus();
     }
 
+    private SyncPreset CurrentPreset =>
+        provider.SelectedItem is ComboBoxItem { Tag: string id } && presets.Find(p => p.Id == id) is { } preset ? preset : SyncPreset.Other;
+
+    /// <summary>Shows the fields the provider needs: the server only when its address has one, its own user label and help.</summary>
+    private void PresetChosen()
+    {
+        var p = CurrentPreset;
+        server.Visibility = p.NeedsServer && !p.IsOther ? Visibility.Visible : Visibility.Collapsed;
+        address.Visibility = p.IsOther ? Visibility.Visible : Visibility.Collapsed;
+        user.Header = p.UserLabel;
+        help.Text = p.Help;
+        help.Visibility = p.Help.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task FindFoldersAsync()
+    {
+        found = await SyncManager.FindFoldersAsync();
+        ShowSuggestions();
+    }
+
+    /// <summary>One row per cloud folder found: its name, where it is, and "Use".</summary>
+    private void ShowSuggestions()
+    {
+        suggestionRows.Children.Clear();
+        useButtons.Clear();
+        var s = state.Sync;
+        foreach (var f in found)
+        {
+            var inUse = s.Mode == SyncMode.Folder && s.SamePlace(s with { Folder = f.Path });
+            var row = new Grid
+            {
+                ColumnSpacing = 12,
+                Padding = new Thickness(12, 8, 12, 8),
+                Background = Palette.Brush(look.SurfaceRaised),
+                CornerRadius = new CornerRadius(Palette.CardRadius),
+            };
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var text = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+            text.Children.Add(new TextBlock { Text = f.Name, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Palette.Brush(look.Text), TextWrapping = TextWrapping.Wrap });
+            text.Children.Add(new TextBlock { Text = f.Root, Foreground = Palette.Brush(look.Secondary), TextWrapping = TextWrapping.Wrap });
+            row.Children.Add(text);
+            var use = new Button
+            {
+                Content = inUse ? "In use" : "Use",
+                IsEnabled = !inUse && !busy,
+                MinWidth = 64,
+                MinHeight = 32,
+                VerticalAlignment = VerticalAlignment.Center,
+                CornerRadius = new CornerRadius(Palette.ControlRadius),
+                Tag = inUse,
+            };
+            AutomationProperties.SetName(use, inUse ? $"{f.Name} is in use" : $"Use {f.Name}");
+            AutomationProperties.SetHelpText(use, f.Path);
+            ToolTipService.SetToolTip(use, f.Path);
+            look.Focus(use);
+            use.Click += async (_, _) => await UseFoundAsync(f);
+            Grid.SetColumn(use, 1);
+            row.Children.Add(use);
+            useButtons.Add(use);
+            suggestionRows.Children.Add(row);
+        }
+        suggestions.Visibility = found.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task UseFoundAsync(FoundFolder f)
+    {
+        if (busy) return;
+        folder.IsChecked = true;
+        chosenFolder = f.Path;
+        folderPath.Text = f.Path;
+        await ConnectFolderAsync(f.Path, create: true);
+    }
+
     private void ModeChosen()
     {
+        ShowProblem("");
         // Off takes effect at once; Folder and WebDAV on Connect.
         if (off.IsChecked == true && sync.IsOn) sync.TurnOff();
         UpdatePanels();
@@ -179,50 +324,98 @@ internal sealed class SyncPage : Grid
         folderPath.Text = picked.Path;
     }
 
-    /// <summary>Saves the settings (the password only in Credential Locker), then syncs at once.</summary>
-    private void Connect()
+    /// <summary>
+    /// Tests the place first (off the UI thread); only if it works, saves the settings (the
+    /// password only in Credential Locker) and syncs at once. A problem is shown next to the fields.
+    /// </summary>
+    private async Task ConnectAsync()
     {
-        var before = state.Sync;
-        SyncSettings next;
+        if (busy) return;
         if (folder.IsChecked == true)
         {
-            if (chosenFolder.Length == 0) { ShowMessage("Choose a folder first."); return; }
-            next = before with { Mode = SyncMode.Folder, Folder = chosenFolder };
-            Passwords.Remove();
+            if (chosenFolder.Length == 0) { ShowProblem("Choose a folder first."); return; }
+            await ConnectFolderAsync(chosenFolder, create: false);
         }
         else if (webDav.IsChecked == true)
         {
-            var url = address.Text.Trim();
-            var name = user.Text.Trim();
-            if (url.Length == 0) { ShowMessage("Enter the server address."); return; }
-            try
-            {
-                // An empty box keeps the saved password for the same user.
-                if (password.Password.Length > 0) Passwords.Save(name, password.Password);
-                else if (name != before.User || before.Mode != SyncMode.WebDav) Passwords.Remove();
-            }
-            catch (Exception)
-            {
-                ShowMessage("The password can't be saved in Windows Credential Locker. Try again.");
-                return;
-            }
-            next = before with { Mode = SyncMode.WebDav, Address = url, User = name };
+            await ConnectWebDavAsync();
         }
-        else
+    }
+
+    private async Task ConnectFolderAsync(string path, bool create)
+    {
+        SetBusy(true);
+        SetupAnswer answer;
+        try { answer = await sync.CheckFolderAsync(path, create); }
+        finally { SetBusy(false); }
+        if (!answer.Ok) { ShowProblem(answer.Message); return; }
+        Passwords.Remove();
+        Save(state.Sync with { Mode = SyncMode.Folder, Folder = path });
+    }
+
+    private async Task ConnectWebDavAsync()
+    {
+        var preset = CurrentPreset;
+        var name = user.Text.Trim();
+        var typedServer = (preset.IsOther ? address.Text : server.Text).Trim();
+        // The address is made by the core from what was typed (Other: completed with https:// and a final /).
+        var made = CoreSync.PresetAddress(preset.Id, typedServer, name);
+        if (!made.Ok) { ShowProblem(made.Message); return; }
+        var url = made.Address;
+        var typed = password.Password;
+        // An empty box uses the password saved for the same user.
+        var saved = typed.Length > 0 ? null : Passwords.Load(name);
+        SetBusy(true);
+        SetupAnswer answer;
+        try { answer = await sync.CheckWebDavAsync(url, name, typed.Length > 0 ? typed : saved ?? ""); }
+        finally { SetBusy(false); }
+        if (!answer.Ok) { ShowProblem(answer.Message); return; }
+        try
         {
+            if (typed.Length > 0) Passwords.Save(name, typed);
+            else if (saved is null) Passwords.Remove();
+        }
+        catch (Exception)
+        {
+            ShowProblem("The password can't be saved in Windows Credential Locker. Try again.");
             return;
         }
+        if (preset.IsOther) address.Text = url;
+        Save(state.Sync with { Mode = SyncMode.WebDav, Address = url, User = name, Preset = preset.Id, Server = preset.IsOther ? "" : typedServer });
+    }
+
+    /// <summary>Saves a place that passed the test and syncs; a different place than before joins its library.</summary>
+    private void Save(SyncSettings next)
+    {
+        var before = state.Sync;
         state.Sync = next;
         state.Save();
         password.Password = "";
         password.PlaceholderText = next.Mode == SyncMode.WebDav && Passwords.Has(next.User) ? "Saved" : "";
-        sync.Run(user: true);
+        ShowProblem("");
+        // This device's entries go up again to the new place (docs/SYNC.md).
+        if (before.SamePlace(next)) sync.Run(user: true);
+        else sync.JoinLibrary();
+        ShowSuggestions();
         ShowStatus();
     }
 
-    private void ShowMessage(string text)
+    /// <summary>While a place is tested: a progress ring, and nothing that could start a second test.</summary>
+    private void SetBusy(bool on)
     {
-        status.Text = text;
-        FrameworkElementAutomationPeer.CreatePeerForElement(status)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
+        busy = on;
+        checking.IsActive = on;
+        checking.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        connect.IsEnabled = !on;
+        foreach (var b in new Control[] { off, folder, webDav }) b.IsEnabled = !on;
+        foreach (var b in useButtons) b.IsEnabled = !on && b.Tag is false;
+        if (on) ShowProblem("Checking the connection\u2026");
+    }
+
+    private void ShowProblem(string text)
+    {
+        problem.Text = text;
+        problem.Visibility = text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (text.Length > 0) FrameworkElementAutomationPeer.CreatePeerForElement(problem)?.RaiseAutomationEvent(AutomationEvents.LiveRegionChanged);
     }
 }

@@ -14,20 +14,30 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.TextView
 
 /**
- * The "Sync" screen (docs/SYNC.md): off, or the reader's own WebDAV server. No folder choice on
- * Android: a folder picked through the system is not a path the core can use.
+ * The "Sync" screen (docs/SYNC.md): off, or a WebDAV server picked from the core's providers
+ * (Nextcloud, MagentaCLOUD, …, "Other WebDAV server"). Connect tests the place before saving it.
+ * No folder choice on Android: a folder picked through the system is not a path the core can use.
  */
 class SyncSettingsActivity : Activity(), Sync.Listener {
     private lateinit var off: RadioButton
     private lateinit var webdav: RadioButton
     private lateinit var fields: LinearLayout
+    private lateinit var providerButton: Button
+    private lateinit var serverLabel: TextView
+    private lateinit var serverField: EditText
+    private lateinit var addressLabel: TextView
     private lateinit var address: EditText
+    private lateinit var userLabel: TextView
+    private lateinit var helpView: TextView
+    private lateinit var problemView: TextView
+    private lateinit var progressView: ProgressBar
     private lateinit var user: EditText
     private lateinit var password: EditText
     private lateinit var connect: Button
@@ -35,6 +45,9 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
     private lateinit var statusView: TextView
 
     private lateinit var look: Look
+
+    /** The provider shown; saved only when Connect works. */
+    private lateinit var chosen: Sync.Preset
 
     /** Set by Connect and Sync now, so the library-changed question follows the user's own tap. */
     private var waitingForResult = false
@@ -101,10 +114,47 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
             addView(webdav)
         }
         address = field(getString(R.string.sync_address_hint), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
+        serverField = field(getString(R.string.sync_server_hint), InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI)
         user = field("", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
         password = field("", InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD)
         user.setAutofillHints(View.AUTOFILL_HINT_USERNAME)
         password.setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+        // The provider: looks like a field, opens the list (shown in the look's colours).
+        providerButton = Button(this).apply {
+            id = View.generateViewId()
+            textSize = 15f
+            isAllCaps = false
+            stateListAnimator = null
+            gravity = Gravity.CENTER_VERTICAL or Gravity.START
+            minHeight = dp(48)
+            minimumHeight = dp(48)
+            setPadding(dp(12), 0, dp(12), 0)
+            setTextColor(look.text)
+            background = pressable(rounded(opaque(look.surfaceRaised), dpf(9), look.separator, dp(1)), look, dpf(9))
+            setOnClickListener { pickProvider() }
+        }
+        serverLabel = label(R.string.sync_server, serverField)
+        addressLabel = label(R.string.sync_address, address)
+        userLabel = label(R.string.sync_user, user)
+        helpView = TextView(this).apply {
+            textSize = 13f
+            setTextColor(look.secondary)
+            setPadding(0, dp(6), 0, 0)
+        }
+        // A failed connection test, next to the fields; nothing is saved then.
+        problemView = TextView(this).apply {
+            textSize = 14f
+            setTextColor(look.text)
+            setPadding(0, dp(12), 0, 0)
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_ASSERTIVE
+            visibility = View.GONE
+        }
+        progressView = ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = ColorStateList.valueOf(look.accent)
+            contentDescription = getString(R.string.sync_checking)
+            visibility = View.GONE
+        }
         connect = button(R.string.sync_connect, true) { connect() }
         syncNow = button(R.string.sync_now, false) {
             waitingForResult = true
@@ -112,23 +162,25 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
         }
         fields = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(label(R.string.sync_address, address))
+            addView(label(R.string.sync_provider, providerButton))
+            addView(providerButton)
+            addView(serverLabel)
+            addView(serverField)
+            addView(addressLabel)
             addView(address)
-            addView(TextView(this@SyncSettingsActivity).apply {
-                text = getString(R.string.sync_nextcloud_note)
-                textSize = 13f
-                setTextColor(look.secondary)
-                setPadding(0, dp(4), 0, 0)
-            })
-            addView(label(R.string.sync_user, user))
+            addView(userLabel)
             addView(user)
             addView(label(R.string.sync_password, password))
             addView(password)
+            addView(helpView)
+            addView(problemView)
             addView(LinearLayout(this@SyncSettingsActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 setPadding(0, dp(16), 0, 0)
                 addView(connect)
                 addView(syncNow, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(12) })
+                addView(progressView, LinearLayout.LayoutParams(dp(32), dp(32)).apply { marginStart = dp(12) })
             })
         }
         statusView = TextView(this).apply {
@@ -192,8 +244,10 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
         edgeToEdge(!look.dark)
         root.onInsets(ime = true) { l, t, r, b -> scroll.setPadding(l, t, r, b) }
 
-        address.setText(Sync.address)
+        chosen = Sync.presets.firstOrNull { it.id == Sync.provider } ?: Sync.presets.last()
+        if (chosen.id == Sync.OTHER) address.setText(Sync.address) else serverField.setText(Sync.server)
         user.setText(Sync.user)
+        showProvider()
         if (Sync.hasPassword) password.hint = getString(R.string.sync_password_saved)
         choice.check(if (Sync.mode == Sync.Mode.WEBDAV) webdav.id else off.id)
         choice.setOnCheckedChangeListener { _, id ->
@@ -220,25 +274,75 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
         syncNow.isEnabled = Sync.mode == Sync.Mode.WEBDAV
     }
 
+    private fun pickProvider() {
+        val presets = Sync.presets
+        AlertDialog.Builder(this).setTitle(R.string.sync_provider)
+            .setSingleChoiceItems(presets.map { it.name }.toTypedArray(), presets.indexOf(chosen)) { d, which ->
+                chosen = presets[which]
+                showProvider()
+                showProblem(null)
+                d.dismiss()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .showIn(look)
+    }
+
+    /** The fields this provider needs: the server only when it has none of its own, the full address for "Other". */
+    private fun showProvider() {
+        val other = chosen.id == Sync.OTHER
+        val server = chosen.needsServer && !other
+        providerButton.text = chosen.name
+        providerButton.contentDescription = getString(R.string.sync_provider_chosen, chosen.name)
+        for (v in listOf(serverLabel, serverField)) v.visibility = if (server) View.VISIBLE else View.GONE
+        for (v in listOf(addressLabel, address)) v.visibility = if (other) View.VISIBLE else View.GONE
+        userLabel.text = chosen.userLabel.ifEmpty { getString(R.string.sync_user) }
+        helpView.text = chosen.help
+        helpView.visibility = if (chosen.help.isEmpty()) View.GONE else View.VISIBLE
+    }
+
+    private fun showProblem(text: String?) {
+        problemView.text = text ?: ""
+        problemView.visibility = if (text.isNullOrEmpty()) View.GONE else View.VISIBLE
+    }
+
+    /** Works out the address, then tests it; Sync saves and syncs only when the test works. */
     private fun connect() {
-        val url = address.text.toString().trim()
-        if (url.isEmpty()) {
-            statusView.text = getString(R.string.sync_need_address)
-            address.requestFocus()
+        val other = chosen.id == Sync.OTHER
+        val typed = (if (other) address else serverField).text.toString()
+        val a = Sync.presetAddress(chosen.id, typed, user.text.toString())
+        if (a.address == null) {
+            showProblem(a.message)
+            val focus = when {
+                other -> address
+                chosen.needsServer && (typed.isBlank() || user.text.isNotBlank()) -> serverField
+                else -> user
+            }
+            focus.requestFocus()
             return
         }
+        showProblem(null)
         waitingForResult = true
-        Sync.connect(url, user.text.toString(), password.text.toString())
-        password.text.clear()
-        if (Sync.hasPassword) password.hint = getString(R.string.sync_password_saved)
-        showFields()
+        Sync.connect(chosen.id, if (other) "" else typed, a.address, user.text.toString(), password.text.toString()) { saved ->
+            // After a rotation this screen is gone; the new one reads the outcome from the status.
+            if (!isDestroyed) {
+                if (saved) {
+                    password.text.clear()
+                    if (Sync.hasPassword) password.hint = getString(R.string.sync_password_saved)
+                } else {
+                    waitingForResult = false
+                }
+                showFields()
+            }
+        }
         statusChanged(Sync.status)
     }
 
     override fun statusChanged(status: Sync.Status) {
         statusView.text = describe(this, status)
-        syncNow.isEnabled = status.mode == Sync.Mode.WEBDAV && !status.running
-        connect.isEnabled = !status.running
+        showProblem(status.problem)
+        progressView.visibility = if (status.checking || status.running) View.VISIBLE else View.GONE
+        syncNow.isEnabled = status.mode == Sync.Mode.WEBDAV && !status.running && !status.checking
+        connect.isEnabled = !status.running && !status.checking
         if (!status.running && waitingForResult) {
             waitingForResult = false
             if (status.libraryChanged) askLibraryChanged(this)
@@ -248,6 +352,7 @@ class SyncSettingsActivity : Activity(), Sync.Listener {
     companion object {
         /** The status line: "Last synced 14:02 · 2 devices", the error, or the newer-app note. */
         fun describe(activity: Activity, s: Sync.Status): String = when {
+            s.checking -> activity.getString(R.string.sync_checking)
             s.mode == Sync.Mode.OFF -> activity.getString(R.string.sync_status_off)
             s.running -> activity.getString(R.string.sync_status_running)
             s.message != null -> s.message

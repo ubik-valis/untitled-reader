@@ -5,8 +5,21 @@ namespace UntitledReader;
 
 public enum SyncMode { Off, Folder, WebDav }
 
-/// <summary>Where sync goes (docs/SYNC.md), kept in the app's state file. Never the password.</summary>
-public sealed record SyncSettings(SyncMode Mode = SyncMode.Off, string Folder = "", string Address = "", string User = "", string Device = "");
+/// <summary>
+/// Where sync goes (docs/SYNC.md), kept in the app's state file. Never the password. Preset and
+/// Server are what was picked and typed for WebDAV (Address is made from them); empty in older files.
+/// </summary>
+public sealed record SyncSettings(SyncMode Mode = SyncMode.Off, string Folder = "", string Address = "", string User = "", string Device = "",
+    string? Preset = "", string? Server = "")
+{
+    /// <summary>Whether both sync with the same place (the same folder, or the same server address and user).</summary>
+    public bool SamePlace(SyncSettings other) => Mode == other.Mode && Mode switch
+    {
+        SyncMode.Folder => string.Equals(Folder.TrimEnd('\\', '/'), other.Folder.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase),
+        SyncMode.WebDav => Address == other.Address && User == other.User,
+        _ => true,
+    };
+}
 
 /// <summary>
 /// Runs sync for the window: one sync at a time on a background thread, results back on the UI
@@ -52,20 +65,60 @@ internal sealed class SyncManager : IDisposable
     public DateTime? LastSynced => last is { Ok: true } ? lastSuccess : null;
 
     /// <summary>The sync state, opened when first needed while sync is on.</summary>
-    private CoreSync? Session
+    private CoreSync? Session => session is not null || !IsOn ? session : OpenSession();
+
+    /// <summary>The sync state, opened even while sync is off (to test a place before it is saved).</summary>
+    private CoreSync? OpenSession()
     {
-        get
+        if (session is not null) return session;
+        if (state.Sync.Device.Length == 0)
         {
-            if (session is not null || !IsOn) return session;
-            if (state.Sync.Device.Length == 0)
-            {
-                state.Sync = state.Sync with { Device = Guid.NewGuid().ToString() };
-                state.Save();
-            }
-            try { session = CoreSync.Open(StatePath, state.Sync.Device); }
-            catch (Exception e) { last = SyncResult.Failed(e.Message); }
-            return session;
+            state.Sync = state.Sync with { Device = Guid.NewGuid().ToString() };
+            state.Save();
         }
+        try { session = CoreSync.Open(StatePath, state.Sync.Device); }
+        catch (Exception e) { last = SyncResult.Failed(e.Message); }
+        return session;
+    }
+
+    /// <summary>Cloud folders on this computer, looked for off the UI thread; none if that fails.</summary>
+    public static async Task<List<FoundFolder>> FindFoldersAsync()
+    {
+        try { return await Task.Run(() => CoreSync.FindFolders()); }
+        catch (Exception) { return new List<FoundFolder>(); }
+    }
+
+    /// <summary>
+    /// Tests a folder before it is saved, off the UI thread. create: make the folder first (a
+    /// suggested place's "Reader" folder); a folder someone picked must already exist.
+    /// </summary>
+    public async Task<SetupAnswer> CheckFolderAsync(string folder, bool create)
+    {
+        if (OpenSession() is not { } s) return SetupAnswer.Failed(last?.Message is { Length: > 0 } m ? m : "Sync can't start on this computer.");
+        return await Task.Run(() =>
+        {
+            try
+            {
+                if (create) Directory.CreateDirectory(folder);
+                if (!Directory.Exists(folder)) return SetupAnswer.Failed("This folder can't be found. Choose it again.");
+                return s.CheckFolder(folder);
+            }
+            catch (Exception e)
+            {
+                return SetupAnswer.Failed($"Couldn't use this folder: {e.Message}");
+            }
+        });
+    }
+
+    /// <summary>Tests a WebDAV place before it is saved, off the UI thread. Never logs the password.</summary>
+    public async Task<SetupAnswer> CheckWebDavAsync(string url, string user, string password)
+    {
+        if (OpenSession() is not { } s) return SetupAnswer.Failed(last?.Message is { Length: > 0 } m ? m : "Sync can't start on this computer.");
+        return await Task.Run(() =>
+        {
+            try { return s.CheckWebDav(url, user, password); }
+            catch (Exception) { return SetupAnswer.Failed("The server couldn't be reached. Check the address and your connection."); }
+        });
     }
 
     /// <summary>Records a change the user made now, if sync is on.</summary>
@@ -148,7 +201,7 @@ internal sealed class SyncManager : IDisposable
         }
     }
 
-    /// <summary>After "libraryChanged": sync with the folder or server as it is now.</summary>
+    /// <summary>After "libraryChanged", or after switching to a different place: sync with the folder or server as it is now.</summary>
     public async void JoinLibrary()
     {
         if (Session is not { } s) return;

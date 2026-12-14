@@ -17,6 +17,7 @@ import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
@@ -50,7 +51,20 @@ object Sync {
         val newerApp: Boolean,
         val message: String?,
         val libraryChanged: Boolean,
+        /** A connection test is running (Connect). */
+        val checking: Boolean = false,
+        /** Why the last connection test failed, in plain words; null if it worked or none ran. */
+        val problem: String? = null,
     )
+
+    /** A WebDAV provider people pick from (core/src/sync/setup.rs, `presets_json`). */
+    data class Preset(val id: String, val name: String, val needsServer: Boolean, val userLabel: String, val help: String)
+
+    /** The answer of [presetAddress]: the address, or why there is none. */
+    data class Address(val address: String?, val message: String?)
+
+    /** The preset for "Other WebDAV server": the full address is typed in. */
+    const val OTHER = "webdav"
 
     /** Called on the main thread. */
     interface Listener {
@@ -83,6 +97,10 @@ object Sync {
     @Volatile private var newerApp = false
 
     @Volatile private var libraryChanged = false
+
+    @Volatile private var checking = false
+
+    @Volatile private var problem: String? = null
 
     private val prefs: SharedPreferences get() = app.getSharedPreferences("sync", Context.MODE_PRIVATE)
     private val readerPrefs: SharedPreferences get() = app.getSharedPreferences("reader", Context.MODE_PRIVATE)
@@ -130,8 +148,41 @@ object Sync {
     val user: String get() = prefs.getString("user", "") ?: ""
     val hasPassword: Boolean get() = prefs.contains("passwordData")
 
+    /** The chosen provider's id. Set up before there were providers: "Other", so the address shows. */
+    val provider: String get() = prefs.getString("provider", null) ?: if (address.isEmpty()) presets.first().id else OTHER
+
+    /** What was typed as the server for the provider (empty for providers with a fixed address). */
+    val server: String get() = prefs.getString("server", "") ?: ""
+
     val status: Status
-        get() = Status(mode, running || queued.get(), prefs.getLong("lastSynced", 0), prefs.getInt("devices", 0), newerApp, message, libraryChanged)
+        get() = Status(
+            mode, running || queued.get(), prefs.getLong("lastSynced", 0), prefs.getInt("devices", 0), newerApp, message, libraryChanged,
+            checking, problem,
+        )
+
+    /** The providers, "Other WebDAV server" last. Never empty. */
+    val presets: List<Preset> by lazy {
+        parsePresets(Core.syncPresetsJson()).ifEmpty { listOf(Preset(OTHER, "Other WebDAV server", true, "User name", "")) }
+    }
+
+    /** Reads the core's preset list; empty when it can't be read. */
+    fun parsePresets(json: String?): List<Preset> = runCatching {
+        val a = JSONArray(json ?: return emptyList())
+        (0 until a.length()).map { i ->
+            val o = a.getJSONObject(i)
+            Preset(o.getString("id"), o.getString("name"), o.optBoolean("needsServer"), o.optString("userLabel"), o.optString("help"))
+        }
+    }.getOrDefault(emptyList())
+
+    /** The WebDAV address for provider [id] and what was typed. Quick: fine on the main thread. */
+    fun presetAddress(id: String, server: String, user: String): Address {
+        val r = runCatching { JSONObject(Core.syncPresetAddress(id, server, user) ?: "{}") }.getOrNull()
+        return if (r != null && r.optBoolean("ok")) {
+            Address(r.optString("address"), null)
+        } else {
+            Address(null, r?.optString("message")?.ifEmpty { null } ?: "This address can't be used.")
+        }
+    }
 
     fun addListener(l: Listener) {
         listeners += l
@@ -149,9 +200,11 @@ object Sync {
     }
 
     /** The open sync state, or 0 when sync is off or the state can't be opened. */
+    private fun session(): Long = if (mode == Mode.OFF) 0 else openHandle()
+
+    /** The sync state, opened even while sync is off (the connection test needs this device's id). */
     @Synchronized
-    private fun session(): Long {
-        if (mode == Mode.OFF) return 0
+    private fun openHandle(): Long {
         if (handle == 0L) {
             var device = prefs.getString("device", null)
             if (device == null) {
@@ -200,22 +253,76 @@ object Sync {
         main.postDelayed({ if (answered.compareAndSet(false, true)) done(null) }, waitMs)
     }
 
-    /** Saves the WebDAV settings, turns sync on and syncs at once. A blank [password] keeps the saved one. */
-    fun connect(url: String, user: String, password: String) {
-        val e = prefs.edit().putString("mode", Mode.WEBDAV.key).putString("url", url.trim()).putString("user", user.trim())
-        if (password.isNotEmpty()) {
-            val (data, iv) = Secret.encrypt(password)
-            e.putString("passwordData", data).putString("passwordIv", iv)
+    /**
+     * Tests the place first (on the sync thread); only when it works, saves the WebDAV settings,
+     * turns sync on and syncs at once. A failed test saves nothing and shows in [Status.problem].
+     * A blank [password] keeps the saved one, but only for the same address and user, so a saved
+     * password is never sent to another server. [done] runs on the main thread with true when saved.
+     */
+    fun connect(provider: String, server: String, url: String, user: String, password: String, done: (Boolean) -> Unit) {
+        val newUrl = url.trim()
+        val newUser = user.trim()
+        val samePlace = newUrl == address && newUser == this.user
+        checking = true
+        problem = null
+        notifyStatus()
+        worker.execute {
+            var saved = false
+            try {
+                val (pw, lost) = when {
+                    password.isNotEmpty() -> password to false
+                    samePlace && hasPassword -> savedPassword().let { (it ?: "") to (it == null) }
+                    else -> "" to false
+                }
+                problem = if (lost) app.getString(R.string.sync_password_lost) else checkPlace(newUrl, newUser, pw)
+                if (problem == null) {
+                    // Another place than before: this device's entries go up there again.
+                    val moved = address.isNotEmpty() && newUrl != address
+                    val e = prefs.edit().putString("mode", Mode.WEBDAV.key).putString("provider", provider)
+                        .putString("server", server.trim()).putString("url", newUrl).putString("user", newUser)
+                    if (password.isNotEmpty()) {
+                        val (data, iv) = Secret.encrypt(password)
+                        e.putString("passwordData", data).putString("passwordIv", iv)
+                    } else if (!samePlace) {
+                        e.remove("passwordData").remove("passwordIv")
+                    }
+                    e.commit()
+                    saved = true
+                    message = null
+                    libraryChanged = false
+                    if (moved) {
+                        val h = session()
+                        if (h != 0L) Core.syncJoinLibrary(h)
+                    }
+                }
+            } catch (e: Exception) {
+                if (debug) Log.d(TAG, "check failed: ${e.javaClass.simpleName}")
+                problem = app.getString(R.string.sync_check_failed)
+            }
+            checking = false
+            main.post { done(saved) }
+            if (saved) syncOnce() else notifyStatus()
         }
-        e.apply()
-        message = null
-        libraryChanged = false
-        syncSoon()
     }
+
+    /** On the worker thread: null when the place works, else the problem in plain words. */
+    private fun checkPlace(url: String, user: String, password: String): String? {
+        val h = openHandle()
+        if (h == 0L) return message ?: app.getString(R.string.sync_check_failed)
+        val json = Core.syncCheckWebDav(h, url, user, password, http) ?: return app.getString(R.string.sync_check_failed)
+        val r = JSONObject(json)
+        if (debug) Log.d(TAG, "check: ok=${r.optBoolean("ok")} createOnly=${r.optBoolean("createOnly")}")
+        return if (r.optBoolean("ok")) null else r.optString("message").ifEmpty { app.getString(R.string.sync_check_failed) }
+    }
+
+    /** The saved WebDAV password, or null when it can't be read. */
+    private fun savedPassword(): String? =
+        Secret.decrypt(prefs.getString("passwordData", "") ?: "", prefs.getString("passwordIv", "") ?: "")
 
     fun turnOff() {
         prefs.edit().putString("mode", Mode.OFF.key).apply()
         message = null
+        problem = null
         libraryChanged = false
         newerApp = false
         notifyStatus()
@@ -259,7 +366,7 @@ object Sync {
         if (h == 0L) return
         var password = ""
         if (hasPassword) {
-            val saved = Secret.decrypt(prefs.getString("passwordData", "") ?: "", prefs.getString("passwordIv", "") ?: "")
+            val saved = savedPassword()
             if (saved == null) {
                 message = app.getString(R.string.sync_password_lost)
                 return

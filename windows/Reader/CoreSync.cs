@@ -27,6 +27,15 @@ internal static partial class Native
     [LibraryImport(Lib, EntryPoint = "rc_sync_run_webdav", StringMarshalling = StringMarshalling.Utf8)]
     internal static unsafe partial IntPtr SyncRunWebDav(SyncHandle sync, string url, string user, string password, ulong nowMs,
         delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, byte*, byte*, nuint, IntPtr, int> send, IntPtr ctx);
+    [LibraryImport(Lib, EntryPoint = "rc_sync_presets_json")] internal static partial IntPtr SyncPresetsJson();
+    [LibraryImport(Lib, EntryPoint = "rc_sync_preset_address", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr SyncPresetAddress(string id, string server, string user);
+    [LibraryImport(Lib, EntryPoint = "rc_sync_find_folders")] internal static partial IntPtr SyncFindFolders();
+    [LibraryImport(Lib, EntryPoint = "rc_sync_check_folder", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr SyncCheckFolder(SyncHandle sync, string folder);
+    [LibraryImport(Lib, EntryPoint = "rc_sync_check_webdav", StringMarshalling = StringMarshalling.Utf8)]
+    internal static unsafe partial IntPtr SyncCheckWebDav(SyncHandle sync, string url, string user, string password,
+        delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, byte*, byte*, nuint, IntPtr, int> send, IntPtr ctx);
     [LibraryImport(Lib, EntryPoint = "rc_http_respond")]
     internal static unsafe partial void HttpRespond(IntPtr response, ushort status, byte* body, nuint bodyLen);
 }
@@ -74,6 +83,93 @@ public sealed record SyncResult(bool Ok, string Error, string Message, int Read,
     }
 }
 
+/// <summary>Small helpers for reading the core's setup JSON.</summary>
+internal static class SetupJson
+{
+    public static string Str(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+
+    public static bool True(JsonElement e, string name) => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+    /// <summary>The objects of a JSON array, or none if the text isn't one.</summary>
+    public static List<T> Objects<T>(string? json, Func<JsonElement, T?> item) where T : class
+    {
+        var list = new List<T>();
+        if (string.IsNullOrEmpty(json)) return list;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return list;
+            foreach (var e in doc.RootElement.EnumerateArray())
+                if (e.ValueKind == JsonValueKind.Object && item(e) is { } t) list.Add(t);
+        }
+        catch (JsonException) { }
+        return list;
+    }
+}
+
+/// <summary>
+/// A WebDAV provider people pick from a list (core/src/sync/setup.rs):
+/// {"id","name","needsServer","userLabel","help","documented"}. "webdav" is "Other WebDAV server".
+/// </summary>
+public sealed record SyncPreset(string Id, string Name, bool NeedsServer, string UserLabel, string Help, bool Documented)
+{
+    public const string OtherId = "webdav";
+
+    /// <summary>"Other WebDAV server": the person types the full address.</summary>
+    public bool IsOther => Id == OtherId;
+
+    public static readonly SyncPreset Other = new(OtherId, "Other WebDAV server", true, "User name", "", true);
+
+    public static List<SyncPreset> ParseList(string? json) => SetupJson.Objects<SyncPreset>(json, e =>
+    {
+        var id = SetupJson.Str(e, "id");
+        var name = SetupJson.Str(e, "name");
+        if (id.Length == 0 || name.Length == 0) return null;
+        var label = SetupJson.Str(e, "userLabel");
+        return new SyncPreset(id, name, SetupJson.True(e, "needsServer"), label.Length > 0 ? label : "User name", SetupJson.Str(e, "help"), SetupJson.True(e, "documented"));
+    });
+}
+
+/// <summary>A cloud folder found on this computer: {"provider","name","root","path"}; Path is the "Reader" folder inside Root.</summary>
+public sealed record FoundFolder(string Provider, string Name, string Root, string Path)
+{
+    public static List<FoundFolder> ParseList(string? json) => SetupJson.Objects<FoundFolder>(json, e =>
+    {
+        var path = SetupJson.Str(e, "path");
+        var name = SetupJson.Str(e, "name");
+        if (path.Length == 0 || name.Length == 0) return null;
+        return new FoundFolder(SetupJson.Str(e, "provider"), name, SetupJson.Str(e, "root"), path);
+    });
+}
+
+/// <summary>
+/// An answer from the setup functions: {"ok":true,"address":"…"}, {"ok":true,"createOnly":bool}
+/// or {"ok":false,"message":"…"}.
+/// </summary>
+public sealed record SetupAnswer(bool Ok, string Address, bool CreateOnly, string Message)
+{
+    public static SetupAnswer Failed(string message) => new(false, "", false, message);
+
+    public static SetupAnswer Parse(string? json, string fallback = "This place can't be checked. Try again.")
+    {
+        if (string.IsNullOrEmpty(json)) return Failed(fallback);
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            if (r.ValueKind != JsonValueKind.Object) return Failed(fallback);
+            var ok = SetupJson.True(r, "ok");
+            var message = SetupJson.Str(r, "message");
+            return new SetupAnswer(ok, SetupJson.Str(r, "address"), SetupJson.True(r, "createOnly"), ok || message.Length > 0 ? message : fallback);
+        }
+        catch (JsonException)
+        {
+            return Failed(fallback);
+        }
+    }
+}
+
 /// <summary>
 /// The sync state of this device (docs/SYNC.md), kept by the core in one file. May be used from
 /// several threads; the Run methods block, so call them off the UI thread. No WinUI types here:
@@ -117,6 +213,16 @@ public sealed class CoreSync : IDisposable
         return (spine, Math.Clamp(p, 0, 1));
     }
 
+    /// <summary>The WebDAV providers for the provider list, "Other WebDAV server" last.</summary>
+    public static List<SyncPreset> Presets() => SyncPreset.ParseList(Take(Native.SyncPresetsJson()));
+
+    /// <summary>The WebDAV address for a provider and what the person typed (Address), or a Message saying what to change.</summary>
+    public static SetupAnswer PresetAddress(string id, string server, string user) =>
+        SetupAnswer.Parse(Take(Native.SyncPresetAddress(id, server, user)), "This address can't be used.");
+
+    /// <summary>Cloud folders on this computer (OneDrive, Dropbox, …). Looks at the disk: call off the UI thread.</summary>
+    public static List<FoundFolder> FindFolders() => FoundFolder.ParseList(Take(Native.SyncFindFolders()));
+
     /// <summary>Sets a value (null deletes it); timeMs is when the user made the change.</summary>
     public void Set(string key, string? value, ulong timeMs) => Native.SyncSet(handle, key, value, timeMs);
 
@@ -140,6 +246,24 @@ public sealed class CoreSync : IDisposable
         {
             delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, byte*, byte*, nuint, IntPtr, int> send = &Send;
             return SyncResult.Parse(Take(Native.SyncRunWebDav(handle, url, user, password, nowMs, send, GCHandle.ToIntPtr(context))));
+        }
+        finally
+        {
+            context.Free();
+        }
+    }
+
+    /// <summary>Tests a folder before it is saved (writes and removes one test file). Blocks.</summary>
+    public SetupAnswer CheckFolder(string folder) => SetupAnswer.Parse(Take(Native.SyncCheckFolder(handle, folder)));
+
+    /// <summary>Tests a WebDAV place before it is saved (writes and removes one test file). Blocks.</summary>
+    public unsafe SetupAnswer CheckWebDav(string url, string user, string password)
+    {
+        var context = GCHandle.Alloc(new WebDav(SharedClient));
+        try
+        {
+            delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, byte*, byte*, nuint, IntPtr, int> send = &Send;
+            return SetupAnswer.Parse(Take(Native.SyncCheckWebDav(handle, url, user, password, send, GCHandle.ToIntPtr(context))));
         }
         finally
         {

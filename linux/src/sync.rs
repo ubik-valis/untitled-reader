@@ -12,6 +12,7 @@ use gtk::glib;
 use gtk::glib::translate::IntoGlib;
 use reader_core::sync::folder::FolderStore;
 use reader_core::sync::session::{Outcome, Session};
+use reader_core::sync::setup::{self, Check, Preset};
 use reader_core::sync::webdav::{Http, Request, Response, UrlError, WebDavStore};
 use webkit::soup;
 use webkit::soup::prelude::*;
@@ -102,6 +103,63 @@ pub fn check_address(url: &str) -> Result<(), &'static str> {
         }
     }
     WebDavStore::new(url, "", "", Nothing).map(|_| ()).map_err(|e| url_error(&e))
+}
+
+/// Blocks: tests a place before it is saved (docs/SYNC-SCENARIOS.md). A folder is created
+/// first. `password` is `None` to use the one in the Secret Service. Writes and removes one
+/// test file in this computer's own folder there.
+pub fn check(device: &str, target: &Target, password: Option<String>) -> Check {
+    match target {
+        Target::Folder(path) => {
+            if let Err(e) = std::fs::create_dir_all(path) {
+                return Check::Problem(format!("Couldn't create the folder: {e}"));
+            }
+            setup::check_store(&FolderStore::new(path), device, nonce())
+        }
+        Target::WebDav { url, user } => {
+            let password = match password {
+                Some(p) => p,
+                None if user.is_empty() => String::new(),
+                None => match keyring::lookup(url, user) {
+                    Ok(Some(p)) => p,
+                    Ok(None) => return Check::Problem("Enter the password.".into()),
+                    Err(_) => return Check::Problem(format!("{NO_KEYRING}. Enter the password.")),
+                },
+            };
+            match WebDavStore::new(url, user, &password, SoupHttp::new()) {
+                Ok(store) => setup::check_store(&store, device, nonce()),
+                Err(e) => Check::Problem(url_error(&e).into()),
+            }
+        }
+    }
+}
+
+/// Makes the test file's name new each time.
+fn nonce() -> u64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    t ^ u64::from(std::process::id()).rotate_left(32)
+}
+
+/// The provider a saved address belongs to, and the server name typed for it, so the Sync
+/// dialog opens as it was left. Addresses that fit no provider are "Other WebDAV server".
+pub fn match_preset(url: &str, user: &str) -> (&'static Preset, String) {
+    const MARK: &str = "server.invalid";
+    let other = setup::preset("webdav").unwrap_or(&setup::PRESETS[setup::PRESETS.len() - 1]);
+    if url.is_empty() {
+        return (&setup::PRESETS[0], String::new());
+    }
+    for p in setup::PRESETS.iter().filter(|p| p.id != "webdav") {
+        let Ok(pattern) = p.address_for(MARK, user) else { continue };
+        let server = match pattern.split_once(MARK) {
+            Some((before, after)) if url.len() > before.len() + after.len() && url.starts_with(before) && url.ends_with(after) => url[before.len()..url.len() - after.len()].to_string(),
+            Some(_) => continue,
+            None => String::new(),
+        };
+        if p.address_for(&server, user).as_deref() == Ok(url) {
+            return (p, server);
+        }
+    }
+    (other, String::new())
 }
 
 /// HTTP for WebDAV with libsoup: a session of its own per sync, on the worker thread that uses
@@ -232,6 +290,39 @@ mod tests {
         assert_eq!(same_origin(base, "http://cloud.example.org/dav/"), None);
         assert_eq!(same_origin(base, "https://cloud.example.org:8443/dav/"), None);
         assert_eq!(same_origin(base, "https://a:b@cloud.example.org/dav/"), None);
+    }
+
+    #[test]
+    fn saved_addresses_find_their_provider() {
+        let (p, server) = match_preset("https://cloud.example.org/nextcloud/remote.php/dav/files/anna%20m/Reader/", "anna m");
+        assert_eq!((p.id, server.as_str()), ("nextcloud", "cloud.example.org/nextcloud"));
+        let (p, server) = match_preset("https://u123456.your-storagebox.de/Reader/", "u123456");
+        assert_eq!((p.id, server.as_str()), ("hetzner", ""));
+        assert_eq!(match_preset("https://webdav.mc.gmx.net/Reader/", "a@gmx.de").0.id, "gmx");
+        // Another user's address, or one no provider makes, is "Other".
+        assert_eq!(match_preset("https://cloud.example.org/remote.php/dav/files/bob/Reader/", "anna").0.id, "webdav");
+        assert_eq!(match_preset("https://nas.local:5006/Reader/", "anna").0.id, "webdav");
+        // Nothing saved yet: the first provider.
+        assert_eq!(match_preset("", "").0.id, setup::PRESETS[0].id);
+        // Every provider finds itself again.
+        for p in setup::PRESETS.iter().filter(|p| p.id != "webdav") {
+            let server = if p.needs_server() { "dav.example.com" } else { "" };
+            let url = p.address_for(server, "u42").unwrap();
+            let (found, s) = match_preset(&url, "u42");
+            assert_eq!(found.address_for(&s, "u42").unwrap(), url, "{}", p.id);
+        }
+    }
+
+    #[test]
+    fn a_folder_is_tested_before_saving() {
+        let dir = std::env::temp_dir().join(format!("ur-check-{}", nonce()));
+        let place = dir.join("Cloud").join("Reader");
+        let device = "0f8e2c1a-5b7d-4e3f-9a6b-1c2d3e4f5a6b";
+        assert!(matches!(check(device, &Target::Folder(place.clone()), None), Check::Works { .. }));
+        // The folder is made and the test file is gone again.
+        assert!(place.is_dir());
+        assert_eq!(std::fs::read_dir(place.join("devices").join(device)).map(|d| d.count()).unwrap_or(0), 0);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
