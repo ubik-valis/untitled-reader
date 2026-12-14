@@ -51,6 +51,8 @@ struct Reader {
     /// The window's width, and whether the library is one column.
     width: i32,
     narrow: bool,
+    /// The page's note editor or notes list is open: the page buttons don't turn pages.
+    panel_open: bool,
 }
 
 /// Sync as it runs in this window.
@@ -74,11 +76,23 @@ struct SyncRun {
     last_auto: Option<Instant>,
     /// The library-changed question was shown since the user last asked to sync.
     asked_library: bool,
+    /// Annotations messages that came while a sync ran (it holds the session's lock, and the
+    /// core reads the annotations through it): carried out in order when the sync is done.
+    waiting: Vec<Waiting>,
     status: String,
     dialog: Option<glib::WeakRef<gtk::Window>>,
     status_label: Option<glib::WeakRef<gtk::Label>>,
     keyring_label: Option<glib::WeakRef<gtk::Label>>,
     sync_now: Option<glib::WeakRef<gtk::Button>>,
+}
+
+/// An annotations message kept for after the running sync.
+struct Waiting {
+    session: Arc<Session>,
+    key: String,
+    spine: u32,
+    message: String,
+    time: u64,
 }
 
 /// What asked for a sync.
@@ -103,7 +117,8 @@ struct Ui {
     chapter: gtk::Label,
     status: gtk::Label,
     reader_bar: gtk::Box,
-    contents: gtk::Button,
+    /// The reader's header bar buttons on the right: Bookmark page, Notes and highlights, Contents.
+    reader_end: gtk::Box,
     bottom_bar: gtk::Box,
     theme_buttons: Vec<(Theme, gtk::ToggleButton)>,
     /// The library's header bar buttons: Add books; Sync and the menu.
@@ -155,8 +170,14 @@ fn build(app: &gtk::Application) {
     reader_bar.set_visible(false);
     header.pack_start(&reader_bar);
     let contents = button("view-list-symbolic", "Contents");
-    contents.set_visible(false);
-    header.pack_end(&contents);
+    let notes = button("accessories-text-editor-symbolic", "Notes and highlights");
+    let bookmark = button("bookmark-new-symbolic", "Bookmark page");
+    let reader_end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    reader_end.append(&bookmark);
+    reader_end.append(&notes);
+    reader_end.append(&contents);
+    reader_end.set_visible(false);
+    header.pack_end(&reader_end);
 
     // Bottom bar, shown on a tap in the middle of the page: previous page, smaller text, the
     // four themes, larger text, next page (design/STYLE.md).
@@ -221,7 +242,7 @@ fn build(app: &gtk::Application) {
     gtk::style_context_add_provider_for_display(&gtk::prelude::WidgetExt::display(&window), &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
     let shared: Shared = Rc::new((
-        Ui { window: window.clone(), stack, lib, web: web.clone(), chapter, status, reader_bar, contents: contents.clone(), bottom_bar, theme_buttons, library_bar, library_end, css },
+        Ui { window: window.clone(), stack, lib, web: web.clone(), chapter, status, reader_bar, reader_end, bottom_bar, theme_buttons, library_bar, library_end, css },
         RefCell::new(Reader {
             book: None,
             book_id: String::new(),
@@ -238,6 +259,7 @@ fn build(app: &gtk::Application) {
             shelf: library::Shelf::All,
             width: 900,
             narrow: false,
+            panel_open: false,
         }),
     ));
 
@@ -257,15 +279,19 @@ fn build(app: &gtk::Application) {
     let s = shared.clone();
     contents.connect_clicked(move |_| show_contents(&s));
     let s = shared.clone();
+    notes.connect_clicked(move |_| run_js(&s, "reader.notebook()"));
+    let s = shared.clone();
+    bookmark.connect_clicked(move |_| run_js(&s, "reader.bookmark()"));
+    let s = shared.clone();
     sync_button.connect_clicked(move |_| show_sync(&s));
     let s = shared.clone();
     smaller.connect_clicked(move |_| change(&s, |st| st.font_size = st.font_size.saturating_sub(1).max(12)));
     let s = shared.clone();
     larger.connect_clicked(move |_| change(&s, |st| st.font_size = (st.font_size + 1).min(40)));
     let s = shared.clone();
-    previous.connect_clicked(move |_| s.0.web.evaluate_javascript("reader.prev()", None, None, gio::Cancellable::NONE, |_| {}));
+    previous.connect_clicked(move |_| turn(&s, "reader.prev()"));
     let s = shared.clone();
-    next.connect_clicked(move |_| s.0.web.evaluate_javascript("reader.next()", None, None, gio::Cancellable::NONE, |_| {}));
+    next.connect_clicked(move |_| turn(&s, "reader.next()"));
     for (t, b) in &shared.0.theme_buttons {
         let (s, t) = (shared.clone(), *t);
         b.connect_toggled(move |b| {
@@ -416,8 +442,9 @@ fn install_messages(web: &webkit::WebView, shared: &Shared) {
     manager.register_script_message_handler("reader", None);
     let s = shared.clone();
     manager.connect_script_message_received(Some("reader"), move |_, value| {
-        if let Some(m) = Message::parse(&value.to_str()) {
-            handle(&s, m);
+        let raw = value.to_str();
+        if let Some(m) = Message::parse(&raw) {
+            handle(&s, m, &raw);
         }
     });
 }
@@ -484,7 +511,13 @@ fn open_book(shared: &Shared, path: &Path) {
         book.set_settings(page_settings(&r));
         // The synced position is the newest from any device; otherwise this computer's own.
         let key = book_key(&book.meta.identifier, &id);
-        let synced = if r.sync.running { r.sync.values.get(&key).cloned() } else { r.sync.session.as_ref().and_then(|s| s.get(&key)) };
+        let synced = if r.state.sync.mode == SyncMode::Off {
+            None
+        } else if r.sync.running {
+            r.sync.values.get(&key).cloned()
+        } else {
+            r.sync.session.as_ref().and_then(|s| s.get(&key))
+        };
         let synced = synced.and_then(|v| parse_position(&v)).map(|(s, p)| (s as usize, p));
         r.sync_key = key;
         // Read now: first in the library from here on.
@@ -500,7 +533,7 @@ fn open_book(shared: &Shared, path: &Path) {
     shared.0.library_bar.set_visible(false);
     shared.0.library_end.set_visible(false);
     shared.0.reader_bar.set_visible(true);
-    shared.0.contents.set_visible(true);
+    shared.0.reader_end.set_visible(true);
     if shared.1.borrow().look.glass() {
         appearance::apply(shared);
     }
@@ -514,12 +547,13 @@ fn close_book(shared: &Shared) {
         let mut r = shared.1.borrow_mut();
         r.state.save();
         r.book = None;
+        r.panel_open = false;
     }
     shared.0.window.set_title(Some("Untitled Reader"));
     shared.0.lib.page.set_visible(true);
     shared.0.stack.set_visible_child_name("library");
     shared.0.reader_bar.set_visible(false);
-    shared.0.contents.set_visible(false);
+    shared.0.reader_end.set_visible(false);
     shared.0.bottom_bar.set_visible(false);
     shared.0.library_bar.set_visible(true);
     shared.0.library_end.set_visible(true);
@@ -536,6 +570,7 @@ fn load(shared: &Shared, index: usize, fragment: &str) {
         let Some(book) = r.book.clone() else { return };
         let Some(item) = book.meta.spine.get(index) else { return };
         r.spine = index;
+        r.panel_open = false;
         item.href.split('/').map(|p| glib::Uri::escape_string(p, None, false).to_string()).collect::<Vec<_>>().join("/")
     };
     shared.0.web.load_uri(&format!("{ORIGIN}/{href}#{fragment}"));
@@ -561,7 +596,19 @@ fn change(shared: &Shared, f: impl FnOnce(&mut State)) {
 
 /// The page picks up new settings without reloading.
 fn restyle(shared: &Shared) {
-    shared.0.web.evaluate_javascript("reader.restyle()", None, None, gio::Cancellable::NONE, |_| {});
+    run_js(shared, "reader.restyle()");
+}
+
+/// Runs a command of the page script (reader-js/reader.js).
+fn run_js(shared: &Shared, script: &str) {
+    shared.0.web.evaluate_javascript(script, None, None, gio::Cancellable::NONE, |_| {});
+}
+
+/// Previous or next page, unless the page's note editor or notes list is open.
+fn turn(shared: &Shared, script: &str) {
+    if !shared.1.borrow().panel_open {
+        run_js(shared, script);
+    }
 }
 
 /// The core's page settings: text size and the page theme (the picked one, else the look's).
@@ -605,7 +652,7 @@ fn show_contents(shared: &Shared) {
     dialog.present();
 }
 
-fn handle(shared: &Shared, m: Message) {
+fn handle(shared: &Shared, m: Message, raw: &str) {
     match m.kind.as_str() {
         "ready" | "page" => {
             let text = {
@@ -629,7 +676,24 @@ fn handle(shared: &Shared, m: Message) {
             };
             shared.0.chapter.set_text(&text.0);
             shared.0.status.set_text(&text.1);
+            if m.kind == "ready" {
+                annotations(shared, r#"{"op":"list"}"#);
+            }
         }
+        "annotations" => annotations(shared, raw),
+        "goto" => {
+            let count = shared.1.borrow().book.as_ref().map_or(0, |b| b.meta.spine.len());
+            if let Some(spine) = m.spine.and_then(|s| usize::try_from(s).ok()).filter(|&s| s < count) {
+                let p = m.progression.filter(|p| p.is_finite()).unwrap_or(0.0).clamp(0.0, 1.0);
+                load(shared, spine, &format!("rp={p}"));
+            }
+        }
+        "copy" => {
+            if let Some(text) = m.text {
+                gtk::prelude::WidgetExt::display(&shared.0.window).clipboard().set_text(&text);
+            }
+        }
+        "panel" => shared.1.borrow_mut().panel_open = m.open.unwrap_or(false),
         "boundary" => {
             let (spine, count) = {
                 let r = shared.1.borrow();
@@ -669,21 +733,78 @@ fn handle(shared: &Shared, m: Message) {
     }
 }
 
+// --- Highlights, notes and bookmarks (docs/ANNOTATIONS.md) ---
+
+/// Carries out an annotations message from the page script and sends the core's answer back
+/// with `reader.annotations(…)`. They live in the sync session, which is open with sync on or
+/// off (see `open_session`).
+fn annotations(shared: &Shared, message: &str) {
+    let answer = {
+        let mut r = shared.1.borrow_mut();
+        let (Some(book), Some(session)) = (r.book.clone(), r.sync.session.clone()) else { return };
+        if r.sync_key.is_empty() {
+            return;
+        }
+        let (key, spine, time) = (r.sync_key.clone(), r.spine as u32, sync::now());
+        if r.sync.running {
+            // Reading the annotations would wait for the sync and block the window.
+            r.sync.waiting.push(Waiting { session, key, spine, message: message.to_string(), time });
+            return;
+        }
+        reader_core::annotations::apply(&session, Some(&book.meta), &key, spine, message, time)
+    };
+    // The answer is JSON, so also a JavaScript expression.
+    run_js(shared, &format!("reader.annotations({answer})"));
+}
+
+/// Carries out the annotations messages that came during a sync, in order. Answers go to the
+/// page when it still shows the same book and chapter; otherwise it gets a fresh list.
+fn run_waiting(shared: &Shared, waiting: Vec<Waiting>) {
+    let mut refresh = false;
+    for w in waiting {
+        let (book, key, spine) = {
+            let r = shared.1.borrow();
+            (r.book.clone().filter(|_| r.sync_key == w.key), r.sync_key.clone(), r.spine as u32)
+        };
+        let answer = reader_core::annotations::apply(&w.session, book.as_ref().map(|b| &b.meta), &w.key, w.spine, &w.message, w.time);
+        if book.is_some() && w.key == key {
+            if w.spine == spine {
+                run_js(shared, &format!("reader.annotations({answer})"));
+                refresh = false;
+            } else {
+                refresh = true;
+            }
+        }
+    }
+    if refresh {
+        annotations(shared, r#"{"op":"list"}"#);
+    }
+}
+
 // --- Sync (docs/SYNC.md, "Connecting an app") ---
 
 fn sync_state_path() -> PathBuf {
     State::folder().join("sync-state.txt")
 }
 
-/// Opens the sync state when sync is on and isn't open yet.
+/// Opens the sync state if it isn't open yet. It stays open with sync off too: highlights,
+/// notes and positions are kept there, and only reach other devices while sync is on.
 fn open_session(shared: &Shared) {
     let mut r = shared.1.borrow_mut();
-    if r.state.sync.mode == SyncMode::Off || r.sync.session.is_some() {
+    if r.sync.session.is_some() {
         return;
     }
     if !state::valid_device(&r.state.sync.device) {
-        r.sync.status = "This computer's sync name is missing. Open Sync and connect again.".into();
-        return;
+        match state::new_device() {
+            Some(d) => {
+                r.state.sync.device = d;
+                r.state.save();
+            }
+            None => {
+                r.sync.status = "This computer's sync name is missing. Open Sync and connect again.".into();
+                return;
+            }
+        }
     }
     match Session::open(sync_state_path(), &r.state.sync.device) {
         Ok(s) => {
@@ -754,12 +875,17 @@ fn start_sync(shared: &Shared, why: Why) {
 }
 
 fn finish_sync(shared: &Shared, done: sync::Done) {
-    let (again, ask, success) = {
+    let waiting = {
         let mut r = shared.1.borrow_mut();
         r.sync.running = false;
+        std::mem::take(&mut r.sync.waiting)
+    };
+    run_waiting(shared, waiting);
+    let (again, ask, success) = {
+        let mut r = shared.1.borrow_mut();
         r.sync.ok = matches!(&done.outcome, Outcome::Done(report) if !report.newer_app);
         let again = std::mem::take(&mut r.sync.again);
-        if r.sync.session.is_none() {
+        if r.state.sync.mode == SyncMode::Off {
             // Turned off meanwhile.
             return;
         }
@@ -841,7 +967,7 @@ fn update_sync_dialog(shared: &Shared) {
         label.set_visible(r.state.sync.mode == SyncMode::WebDav && r.sync.memory_password.is_some());
     }
     if let Some(button) = r.sync.sync_now.as_ref().and_then(|w| w.upgrade()) {
-        button.set_sensitive(r.sync.session.is_some());
+        button.set_sensitive(r.sync.session.is_some() && r.state.sync.mode != SyncMode::Off);
     }
     drop(r);
     library::show_sync_status(shared);
@@ -868,7 +994,7 @@ fn turn_off(shared: &Shared) {
         let was_webdav = r.state.sync.mode == SyncMode::WebDav;
         r.state.sync.mode = SyncMode::Off;
         r.state.save();
-        r.sync.session = None;
+        // The session stays open: highlights and notes are kept in it with sync off too.
         r.sync.new_password = None;
         r.sync.memory_password = None;
         r.sync.join_library = false;

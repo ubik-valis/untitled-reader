@@ -66,6 +66,9 @@ class Book private constructor(private var handle: Long) : Closeable {
         return j.optString("chapter") to j.optString("status")
     }
 
+    /** The core's handle, for calls that need the book (0 once closed). */
+    val coreHandle: Long get() = handle
+
     override fun close() {
         if (handle != 0L) Core.free(handle)
         handle = 0

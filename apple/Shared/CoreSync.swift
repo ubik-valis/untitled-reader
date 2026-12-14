@@ -105,6 +105,14 @@ final class CoreSync: @unchecked Sendable {
 
     func joinLibrary() { rc_sync_join_library(handle) }
 
+    /// Highlights, notes and bookmarks: one message from the page script, answered with the
+    /// JSON for `reader.annotations(…)` (docs/ANNOTATIONS.md).
+    func annotations(book: CoreBook, key: String, spine: Int, message: String, time: Date = .now) -> String? {
+        guard let p = rc_annotations(handle, book.coreHandle, key, UInt32(max(0, spine)), message, Self.ms(time)) else { return nil }
+        defer { rc_string_free(p) }
+        return String(cString: p)
+    }
+
     func runFolder(_ path: String) -> SyncOutcome {
         SyncOutcome.decode(rc_sync_run_folder(handle, path, CoreSync.ms(.now)))
     }

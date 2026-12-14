@@ -264,3 +264,16 @@ pub unsafe extern "C" fn rc_reading_delete_history(sync: *const Session, now_ms:
         }
     })
 }
+
+/// Highlights, notes and bookmarks: carries out one `annotations` message from the reader
+/// script for the book with sync key `book_key`, while chapter `spine` is shown, and returns the
+/// answer for `reader.annotations(…)` (see `crate::annotations::apply`). `book` (may be null)
+/// gives chapter titles and the export's heading. Free with `rc_string_free`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_annotations(sync: *const Session, book: *const crate::epub::Book, book_key: *const c_char, spine: u32, message: *const c_char, now_ms: u64) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let (Some(s), Some(key)) = (unsafe { sync.as_ref() }, unsafe { str_in(book_key) }) else { return ptr::null_mut() };
+        let meta = unsafe { book.as_ref() }.map(|b| &b.meta);
+        string_out(crate::annotations::apply(s, meta, key, spine, unsafe { str_in(message) }.unwrap_or(""), now_ms))
+    })
+}

@@ -7,6 +7,7 @@
 //!
 //! The core starts no threads or timers of its own: it only works when a platform app calls it.
 
+pub mod annotations;
 mod archive;
 mod epub;
 pub mod ffi;

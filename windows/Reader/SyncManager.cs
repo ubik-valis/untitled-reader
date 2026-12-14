@@ -136,6 +136,40 @@ internal sealed class SyncManager : IDisposable
         catch (ObjectDisposedException) { return null; }
     }
 
+    /// <summary>
+    /// Highlights, notes and bookmarks (rc_annotations): one message from the page script, passed
+    /// as it came, and the answer for reader.annotations(…), or null. Kept in the sync state even
+    /// while sync is off (it only leaves this computer when sync is on). Blocks while a sync runs.
+    /// </summary>
+    public string? Annotations(CoreBook book, string key, int spine, string message)
+    {
+        if (key.Length == 0 || OpenSession() is not { } s) return null;
+        try { return s.Annotations(book, key, spine, message, CoreSync.NowMs); }
+        catch (ObjectDisposedException) { return null; }
+    }
+
+    private Task annotating = Task.CompletedTask;
+
+    /// <summary>
+    /// <see cref="Annotations"/> off the UI thread, one message at a time in the order they came.
+    /// Call on the UI thread; the book must stay open until <see cref="AnnotationsDone"/>.
+    /// </summary>
+    public Task<string?> AnnotationsAsync(CoreBook book, string key, int spine, string message)
+    {
+        if (key.Length == 0 || OpenSession() is not { } s) return Task.FromResult<string?>(null);
+        var now = CoreSync.NowMs;
+        var next = annotating.ContinueWith<string?>(_ =>
+        {
+            try { return s.Annotations(book, key, spine, message, now); }
+            catch (Exception) { return null; }
+        }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        annotating = next;
+        return next;
+    }
+
+    /// <summary>Done once every annotations call started so far has finished (then a book may be freed).</summary>
+    public Task AnnotationsDone => annotating;
+
     /// <summary>Starts a sync unless one is running. user: from a button, so run again afterwards if busy.</summary>
     public void Run(bool user = false)
     {

@@ -67,6 +67,9 @@ final class CoreBook: @unchecked Sendable {
 
     deinit { rc_book_free(handle) }
 
+    /// For core calls that need the book (annotations).
+    var coreHandle: OpaquePointer { handle }
+
     /// The response for a web view request.
     func resource(path: String) -> (data: Data, mime: String)? {
         let r = rc_book_resource(handle, path)

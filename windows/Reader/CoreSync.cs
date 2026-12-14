@@ -36,6 +36,8 @@ internal static partial class Native
     [LibraryImport(Lib, EntryPoint = "rc_sync_check_webdav", StringMarshalling = StringMarshalling.Utf8)]
     internal static unsafe partial IntPtr SyncCheckWebDav(SyncHandle sync, string url, string user, string password,
         delegate* unmanaged[Cdecl]<IntPtr, byte*, byte*, byte*, byte*, nuint, IntPtr, int> send, IntPtr ctx);
+    [LibraryImport(Lib, EntryPoint = "rc_annotations", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr Annotations(SyncHandle sync, IntPtr book, string bookKey, uint spine, string message, ulong nowMs);
     [LibraryImport(Lib, EntryPoint = "rc_http_respond")]
     internal static unsafe partial void HttpRespond(IntPtr response, ushort status, byte* body, nuint bodyLen);
 }
@@ -234,6 +236,15 @@ public sealed class CoreSync : IDisposable
 
     /// <summary>After "libraryChanged", when the user chooses to sync with the folder as it is now.</summary>
     public void JoinLibrary() => Native.SyncJoinLibrary(handle);
+
+    /// <summary>
+    /// Highlights, notes and bookmarks (rc_annotations): carries out one {"type":"annotations",…}
+    /// message from the page script (or {"op":"list"}) for the book with this sync key while chapter
+    /// spine is shown, and returns the JSON answer for reader.annotations(…), or null. book (may be
+    /// null) gives chapter titles; it must stay open until this returns. Waits while a sync is running.
+    /// </summary>
+    public string? Annotations(CoreBook? book, string bookKey, int spine, string message, ulong nowMs) =>
+        bookKey.Length == 0 ? null : Take(Native.Annotations(handle, book?.Handle ?? IntPtr.Zero, bookKey, (uint)Math.Max(0, spine), message, nowMs));
 
     /// <summary>Syncs through a folder on this computer. Blocks.</summary>
     public SyncResult RunFolder(string folder, ulong nowMs) => SyncResult.Parse(Take(Native.SyncRunFolder(handle, folder, nowMs)));

@@ -36,6 +36,9 @@ struct PageMessage: Decodable {
     var dir: String?
     var href: String?
     var ms: Double?
+    var spine: Int?
+    var text: String?
+    var open: Bool?
 }
 
 /// Receives script messages without the web view keeping its owner alive.
@@ -45,7 +48,7 @@ private final class WeakHandler: NSObject, WKScriptMessageHandler {
     func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
         guard let s = message.body as? String,
               let m = try? JSONDecoder().decode(PageMessage.self, from: Data(s.utf8)) else { return }
-        MainActor.assumeIsolated { target?.handle(m) }
+        MainActor.assumeIsolated { target?.handle(m, raw: s) }
     }
 }
 

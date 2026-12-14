@@ -9,6 +9,12 @@ pub struct Message {
     pub progression: Option<f64>,
     pub dir: Option<String>,
     pub href: Option<String>,
+    /// "goto": the chapter (spine index) to open.
+    pub spine: Option<i64>,
+    /// "copy": the text for the clipboard.
+    pub text: Option<String>,
+    /// "panel": the note editor or notes list opened (`true`) or closed.
+    pub open: Option<bool>,
 }
 
 impl Message {
@@ -33,6 +39,7 @@ impl Message {
                         "type" => m.kind = v,
                         "dir" => m.dir = Some(v),
                         "href" => m.href = Some(v),
+                        "text" => m.text = Some(v),
                         _ => {}
                     }
                 }
@@ -42,6 +49,8 @@ impl Message {
                         "page" => m.page = v.parse().ok(),
                         "pages" => m.pages = v.parse().ok(),
                         "progression" => m.progression = v.parse().ok(),
+                        "spine" => m.spine = v.parse().ok(),
+                        "open" => m.open = v.parse().ok(),
                         _ => {}
                     }
                 }
@@ -154,6 +163,19 @@ mod tests {
     fn reads_strings_with_escapes() {
         let m = Message::parse(r#"{ "type" : "link", "href" : "Text\/ch 2.xhtml#né😀\"" }"#).unwrap();
         assert_eq!(m.href.as_deref(), Some("Text/ch 2.xhtml#né😀\""));
+    }
+
+    #[test]
+    fn reads_the_annotation_messages() {
+        let m = Message::parse(r#"{"type":"goto","spine":4,"progression":0.5}"#).unwrap();
+        assert_eq!((m.kind.as_str(), m.spine), ("goto", Some(4)));
+        assert_eq!(m.progression, Some(0.5));
+        let m = Message::parse(r#"{"type":"copy","text":"Notes\n\n> quote"}"#).unwrap();
+        assert_eq!(m.text.as_deref(), Some("Notes\n\n> quote"));
+        assert_eq!(Message::parse(r#"{"type":"panel","open":true}"#).unwrap().open, Some(true));
+        assert_eq!(Message::parse(r#"{"type":"panel","open":false}"#).unwrap().open, Some(false));
+        let m = Message::parse(r#"{"type":"annotations","op":"add","start":3,"end":9,"progression":0.1,"quote":"a \"b\"","note":""}"#).unwrap();
+        assert_eq!(m.kind, "annotations");
     }
 
     #[test]

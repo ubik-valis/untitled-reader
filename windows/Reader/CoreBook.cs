@@ -45,6 +45,8 @@ public sealed class CoreBook : IDisposable
     public const string Origin = "https://book.local";
 
     private IntPtr handle;
+    /// <summary>The core's book (RcBook*), for core functions that take one; zero once disposed.</summary>
+    internal IntPtr Handle => handle;
     public string Title { get; }
     /// <summary>The book's own identifier (ISBN, UUID, …); empty when it has none. Names its position for sync.</summary>
     public string Identifier { get; }

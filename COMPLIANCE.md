@@ -99,3 +99,12 @@ Newest first. Not legal advice.
 | Area | Change | Rule | Decision |
 |---|---|---|---|
 | Crash log | An unhandled error is written to `%LOCALAPPDATA%\UntitledReader\crash.log` (at most 64 KB) on the computer only, so a crash can be found and fixed. It may contain file paths. Nothing is sent; the user can delete it. | DSGVO data minimisation, no telemetry | Fine. Mention in the privacy policy with the other local files. |
+
+## 2026-12-14: Highlights, notes and bookmarks
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Notes and highlights | The text a person highlights, their own notes and bookmarks (`ann/...`, docs/ANNOTATIONS.md) are stored like reading positions: on the device, and with sync on in the user's own folder or WebDAV server. Nothing goes anywhere else. Deleted ones are kept 30 days for "Recently deleted", then removed on all devices. | DSGVO Art. 5(1)(c), Art. 17 | Privacy policy must describe it, that notes may contain anything the person writes, and that the storage provider can read them while end-to-end encryption is off. |
+| Copying | "Copy as Markdown" puts the book's notes on the clipboard only when the person taps it. | — | Fine. |
+| Quotes | Highlights keep up to 2000 characters of the book's text, for the person's own use; exports are personal copies. | UrhG § 53 (private copy) | Fine for personal use; no sharing feature. |
+| Linux | The Linux app now keeps its local sync state open with sync off, as the other apps do, so notes work without sync; turning sync on is still needed before anything leaves the computer. | Local-first | Fine. |

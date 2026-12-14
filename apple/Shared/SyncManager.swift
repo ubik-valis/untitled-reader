@@ -96,6 +96,20 @@ final class SyncManager {
         return CoreSync.parsePosition(v)
     }
 
+    /// Highlights and notes live in the sync state with sync on or off; with sync on they reach
+    /// the other devices. The core waits while a sync runs, so calls go to a queue of their own,
+    /// one at a time and in order, and the answer comes back on the main actor.
+    @ObservationIgnored private let annotationQueue = DispatchQueue(label: "com.ubik.untitledreader.annotations")
+
+    func annotations(book: CoreBook, key: String, spine: Int, message: String, done: @escaping @MainActor (String) -> Void) {
+        guard let core else { return }
+        let time = Date.now
+        annotationQueue.async {
+            guard let answer = core.annotations(book: book, key: key, spine: spine, message: message, time: time) else { return }
+            Task { @MainActor in done(answer) }
+        }
+    }
+
     func themeChanged(_ theme: ReadingSettings.Theme) {
         core?.set("setting/theme", theme.rawValue)
     }

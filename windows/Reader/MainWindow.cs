@@ -73,6 +73,8 @@ public sealed class MainWindow : Window
     private int spine, page, pages = 1;
     private double progression;
     private bool webReady;
+    // The page's note editor or notes list is open: keys belong to the page then.
+    private bool notesOpen;
     private readonly Stopwatch opened = new();
     private readonly State state = State.Load();
     // Sync (docs/SYNC.md): the position key of the open book, and each book file's own identifier.
@@ -133,7 +135,7 @@ public sealed class MainWindow : Window
 
         Closed += (_, _) =>
         {
-            book?.Dispose();
+            FreeBook();
             sync.Dispose();
             clock.Stop();
         };
@@ -604,7 +606,8 @@ public sealed class MainWindow : Window
         Grid.SetRow(statusRow, 1);
         reader.Children.Add(statusRow);
 
-        // Bottom bar: previous page, smaller text, the four themes, larger text, next page.
+        // Bottom bar: previous page, smaller text, the four themes, larger text, next page,
+        // bookmark, notes and highlights.
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE76B", FontSize = 14 }, "Previous page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.prev()")));
         row.Children.Add(BarButton("A\u2212", "Smaller text", () => ChangeSize(state.Settings.FontSize - 1)));
@@ -632,6 +635,12 @@ public sealed class MainWindow : Window
         row.Children.Add(themeGroup);
         row.Children.Add(BarButton("A+", "Larger text", () => ChangeSize(state.Settings.FontSize + 1)));
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE76C", FontSize = 14 }, "Next page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.next()")));
+        row.Children.Add(BarButton(new FontIcon { Glyph = "\uE8A4", FontSize = 16 }, "Bookmark page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.bookmark()")));
+        row.Children.Add(BarButton(new FontIcon { Glyph = "\uE70B", FontSize = 16 }, "Notes and highlights", () =>
+        {
+            ShowControls(false);
+            _ = web.CoreWebView2?.ExecuteScriptAsync("reader.notebook()");
+        }));
         bottomBar.Child = row;
         reader.Children.Add(bottomBar);
         reader.KeyDown += OnKey;
@@ -699,12 +708,21 @@ public sealed class MainWindow : Window
         ShowControls(false);
         ShowScreen(Screen.Library);
         if (webReady) web.CoreWebView2.Navigate("about:blank");
-        book?.Dispose();
-        book = null;
+        FreeBook();
         syncKey = "";
+        notesOpen = false;
         Reload();
         library?.FocusSection();
         sync.Run();
+    }
+
+    /// <summary>Frees the open book once no annotations call is using it any more.</summary>
+    private void FreeBook()
+    {
+        var closing = book;
+        book = null;
+        if (closing is null) return;
+        _ = sync.AnnotationsDone.ContinueWith(_ => closing.Dispose(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
     private async Task EnsureWebAsync()
@@ -885,17 +903,47 @@ public sealed class MainWindow : Window
 
     private void OnKey(object sender, KeyRoutedEventArgs e)
     {
-        if (e.Key == Windows.System.VirtualKey.Escape) CloseBook();
+        // While the page's note editor or notes list is open, Escape closes that, not the book.
+        if (e.Key == Windows.System.VirtualKey.Escape && !notesOpen) CloseBook();
     }
 
-    private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href);
+    /// <summary>
+    /// Hands one annotations message (or {"op":"list"}) to the core off the UI thread and the
+    /// answer to the page, unless another chapter or book has been opened meanwhile.
+    /// </summary>
+    private async void Annotate(string message)
+    {
+        if (book is not { } shownBook || syncKey.Length == 0) return;
+        var shownSpine = spine;
+        var answer = await sync.AnnotationsAsync(shownBook, syncKey, shownSpine, message);
+        if (answer is null || book != shownBook || spine != shownSpine || !webReady) return;
+        try { await web.CoreWebView2.ExecuteScriptAsync("reader.annotations(" + answer + ")"); }
+        catch (Exception) { }
+    }
+
+    private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href,
+        int? spine, string? text, bool? open);
 
     /// <summary>Messages from the page script; see reader-js/reader.js.</summary>
     private async void Handle(string json)
     {
+        // Annotations messages go to the core exactly as they came, so only their type is read here.
+        string? type;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            type = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+        }
+        catch (JsonException) { return; }
+        if (book is null) return;
+        if (type == "annotations")
+        {
+            Annotate(json);
+            return;
+        }
         Message? m;
         try { m = JsonSerializer.Deserialize<Message>(json); } catch { return; }
-        if (m is null || book is null) return;
+        if (m is null) return;
         switch (m.type)
         {
             case "ready":
@@ -914,6 +962,12 @@ public sealed class MainWindow : Window
                     Debug.WriteLine($"first page after {opened.Elapsed.TotalMilliseconds:F1} ms");
                     opened.Stop();
                 }
+                if (m.type == "ready")
+                {
+                    // A new page: no panel is open, and it needs the chapter's highlights and bookmarks.
+                    notesOpen = false;
+                    Annotate("{\"op\":\"list\"}");
+                }
                 break;
             case "boundary":
                 if (m.dir == "next") { if (spine + 1 < book.Spine.Count) Load(spine + 1, "rp=0"); }
@@ -924,6 +978,34 @@ public sealed class MainWindow : Window
                 break;
             case "link":
                 if (m.href is not null) Go(m.href);
+                break;
+            case "goto":
+                if (m.spine is int target && target >= 0 && target < book.Spine.Count)
+                {
+                    notesOpen = false;
+                    var at = Math.Clamp(m.progression ?? 0, 0, 1);
+                    Load(target, $"rp={at.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+                    web.Focus(FocusState.Programmatic);
+                }
+                break;
+            case "copy":
+                if (m.text is { Length: > 0 } text)
+                {
+                    try
+                    {
+                        var data = new Windows.ApplicationModel.DataTransfer.DataPackage();
+                        data.SetText(text);
+                        Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+                        Windows.ApplicationModel.DataTransfer.Clipboard.Flush();
+                    }
+                    catch (Exception)
+                    {
+                        // The clipboard is busy (another app holds it); the page still shows its text.
+                    }
+                }
+                break;
+            case "panel":
+                notesOpen = m.open == true;
                 break;
             case "external":
                 if (m.href is not null && Uri.TryCreate(m.href, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" or "mailto")

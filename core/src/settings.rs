@@ -95,10 +95,14 @@ impl Settings {
     /// The CSS variables the reader's stylesheet uses.
     pub fn css(&self) -> String {
         let (bg, fg, link) = self.theme.colors();
+        let p = self.theme.palette();
         format!(
             ":root{{--r-font-size:{fs}px;--r-line-height:{lh};--r-margin:{m}px;--r-max-line:{ml}ch;\
              --r-bg:{bg};--r-fg:{fg};--r-link:{link};--r-align:{al};--r-hyphens:{hy};\
-             color-scheme:{cs};}}",
+             --r-accent:{accent};--r-bar:{bar};--r-quiet:{quiet};color-scheme:{cs};}}",
+            accent = p.accent,
+            bar = p.bar,
+            quiet = p.secondary,
             fs = self.font_size,
             lh = self.line_height,
             m = self.margin,

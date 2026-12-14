@@ -112,6 +112,12 @@ void rc_reading_record_manual(const RcSync *sync, const char *date, const char *
 char *rc_reading_summary(const RcSync *sync, const char *date, uint32_t hour);
 void rc_reading_delete_history(const RcSync *sync, uint64_t now_ms);
 
+/* Highlights, notes and bookmarks (docs/ANNOTATIONS.md). Pass every {"type":"annotations",...}
+   message from the reader script here as it is, with the book's sync key and the chapter shown,
+   and hand the answer to the page: reader.annotations(<answer>). Also call it with
+   {"op":"list"} once the chapter is ready. book may be NULL. Free with rc_string_free. */
+char *rc_annotations(const RcSync *sync, const RcBook *book, const char *book_key, uint32_t spine, const char *message, uint64_t now_ms);
+
 void rc_bytes_free(RcBytes bytes);
 void rc_string_free(char *s);
 

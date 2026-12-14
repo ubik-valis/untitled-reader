@@ -113,6 +113,10 @@ pub enum Outcome {
 }
 
 impl Outcome {
+    pub fn is_done(&self) -> bool {
+        matches!(self, Outcome::Done(_))
+    }
+
     /// `{"ok":true,"read":1,"written":2,"waiting":0,"newerApp":false,"devices":2}` or
     /// `{"ok":false,"error":"libraryChanged"|"storage"|"address","message":"…"}`.
     pub fn json(&self) -> String {
@@ -247,6 +251,29 @@ impl Session {
 
     pub fn values(&self) -> BTreeMap<String, String> {
         self.lock().values()
+    }
+
+    /// Values whose keys start with `prefix`, including edits still waiting for a sync to finish.
+    pub fn values_with_prefix(&self, prefix: &str) -> BTreeMap<String, String> {
+        // Waiting edits first: one applied in between is then already in the replica.
+        let waiting: Vec<(String, Option<String>)> = self
+            .queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|e| match e {
+                Edit::Set(k, v, _) if k.starts_with(prefix) => Some((k.clone(), v.clone())),
+                _ => None,
+            })
+            .collect();
+        let mut out = self.lock().values_with_prefix(prefix);
+        for (k, v) in waiting {
+            match v {
+                Some(v) => out.insert(k, v),
+                None => out.remove(&k),
+            };
+        }
+        out
     }
 
     /// Sync with `store`, then tidy up this device's files now and then. Blocks: call it off the

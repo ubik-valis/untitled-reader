@@ -44,6 +44,14 @@ object Core {
     /** The current value of [key], or null. Waits while a sync runs: keep it off the main thread then. */
     external fun syncGet(handle: Long, key: String): String?
 
+    /**
+     * Highlights, notes and bookmarks (docs/ANNOTATIONS.md): carries out one `annotations`
+     * message from the page script for the book with position key [key], while chapter [spine]
+     * is shown, and returns the JSON answer for `reader.annotations(…)`. [book] (may be 0) gives
+     * chapter titles and the export's heading. Waits while a sync runs: keep it off the main thread.
+     */
+    external fun annotations(sync: Long, book: Long, key: String, spine: Int, message: String, timeMs: Long): String?
+
     /** After "libraryChanged": sync with the folder as it is. */
     external fun syncJoinLibrary(handle: Long)
 

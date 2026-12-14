@@ -10,8 +10,17 @@
      {type:"menu"}                                         tap in the middle of the page
      {type:"link", href}                                   link to another file of the book
      {type:"external", href}                               link out of the book (ask before opening)
+     {type:"annotations", op, …}    a highlight, note or bookmark changed: pass the whole message
+                                    to the core (rc_annotations) and the answer to
+                                    reader.annotations(answer)
+     {type:"goto", spine, progression}                     open another chapter (from the notes list)
+     {type:"copy", text}                                   put text on the clipboard
+     {type:"panel", open}           the note editor or notes list opened or closed: while open,
+                                    keys belong to the page (don't turn pages on Space or arrows)
    Commands from the app: reader.next(), reader.prev(), reader.goTo(progression), reader.state(),
-   reader.restyle() after each settings change in the core.
+   reader.restyle() after each settings change in the core, reader.annotations(answer) after
+   "ready" (with the core's answer to {"op":"list"}) and after each annotations message,
+   reader.notebook() to show the notes list, reader.bookmark() to add or remove a bookmark.
 
    Where to start comes in the URL's fragment: #rp=0.42 (progression), #rp=end, or #anchor. */
 (function () {
@@ -69,6 +78,7 @@
   }
 
   function report(type) {
+    updateRibbon();
     post({ type: type, page: page, pages: pages, progression: progression(), ms: Math.round(performance.now()) });
   }
 
@@ -96,11 +106,13 @@
   }
 
   function next() {
+    hideBar();
     if (page < pages - 1) show(page + 1);
     else post({ type: 'boundary', dir: 'next' });
   }
 
   function prev() {
+    hideBar();
     if (page > 0) show(page - 1);
     else post({ type: 'boundary', dir: 'prev' });
   }
@@ -109,6 +121,7 @@
     var p = progression();
     measure();
     show(Math.floor(p * pages + 1e-6));
+    placeBookmarks();
   }
 
   function start() {
@@ -141,6 +154,7 @@
   // Taps: left third back, right third forward (mirrored for right-to-left books), middle: menu.
   var swipedAt = -1e9;
   document.addEventListener('click', function (e) {
+    if (ui(e.target) || panel) return;
     var a = e.target && e.target.closest ? e.target.closest('a[href]') : null;
     if (a) {
       e.preventDefault();
@@ -158,6 +172,20 @@
     if (performance.now() - swipedAt < 500) return;
     var sel = window.getSelection();
     if (sel && !sel.isCollapsed) return;
+    // A tap closes the colour bar first; a tap on a highlight opens the bar for it.
+    if (bar && bar.style.display !== 'none') { hideBar(); return; }
+    var mark = e.target && e.target.closest ? e.target.closest('mark[data-ann]') : null;
+    if (mark) {
+      var id = mark.getAttribute('data-ann');
+      var rects = [];
+      var marks = document.querySelectorAll('mark[data-ann="' + id + '"]');
+      for (var i = 0; i < marks.length; i++) {
+        var rs = marks[i].getClientRects();
+        for (var j = 0; j < rs.length; j++) rects.push(rs[j]);
+      }
+      showBar(rects, id);
+      return;
+    }
     var x = e.clientX / viewWidth();
     var forward = rtl ? x < 0.3 : x > 0.7;
     var back = rtl ? x > 0.7 : x < 0.3;
@@ -176,6 +204,7 @@
 
   var touchX = null;
   document.addEventListener('touchstart', function (e) {
+    if (ui(e.target) || panel) { touchX = null; return; }
     touchX = e.touches.length === 1 ? e.touches[0].clientX : null;
   }, { passive: true });
   document.addEventListener('touchend', function (e) {
@@ -191,6 +220,12 @@
   }, { passive: true });
 
   document.addEventListener('keydown', function (e) {
+    if (panel) {
+      if (e.key === 'Escape') { e.preventDefault(); closePanel(); }
+      return;
+    }
+    if (ui(e.target)) return;
+    if (e.key === 'Escape' && bar && bar.style.display !== 'none') { hideBar(); return; }
     var k = e.key;
     if (k === 'ArrowRight') { rtl ? prev() : next(); }
     else if (k === 'ArrowLeft') { rtl ? next() : prev(); }
@@ -240,15 +275,496 @@
       link.remove();
       measure();
       show(Math.floor(p * pages + 1e-6));
+      placeBookmarks();
     };
     link.after(fresh);
   }
+
+  // ---- Highlights, notes and bookmarks (docs/ANNOTATIONS.md) ----
+  // The app passes every {type:"annotations"} message to the core as it is and hands the answer
+  // back with reader.annotations(answer). Places in the text are counted in UTF-16 units over
+  // all text under <body>, so fonts, themes and screen sizes never move a highlight.
+
+  var XHTML = 'http://www.w3.org/1999/xhtml';
+  var NAMES = { yellow: 'Yellow', green: 'Green', blue: 'Blue', pink: 'Pink', purple: 'Purple', orange: 'Orange' };
+  var MAX_QUOTE = 2000;
+  var ann = { items: [], colors: ['yellow', 'green', 'blue', 'pink', 'purple', 'orange'], spine: -1 };
+  var bar = null;          // the colour bar over a selection or a highlight
+  var barFor = null;       // id of the highlight the bar is for; null for a new selection
+  var barPress = false;    // a press on the bar is under way (it must not drop the selection)
+  var panel = null;        // the note editor or the notes list
+  var panelBack = null;    // where the focus goes back to when the panel closes
+  var ribbon = null;       // shows that this page has a bookmark
+  var lastSel = null;      // {start, end} of the last selection
+  var lastColor = 'yellow';
+  var noteAfterAdd = false;
+  var bookmarkPages = {};  // page -> bookmark id
+  var copied = false;
+  var mouseDown = false;
+
+  function el(tag, cls, text) {
+    var e = document.createElementNS(XHTML, tag);
+    if (cls) e.className = cls;
+    if (text) e.textContent = text;
+    return e;
+  }
+
+  function button(label, cls, act, aria) {
+    var b = el('button', cls, label);
+    b.type = 'button';
+    if (aria) { b.setAttribute('aria-label', aria); b.title = aria; }
+    b.addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      barPress = false;
+      act();
+    });
+    return b;
+  }
+
+  function ui(t) {
+    return !!(t && t.closest && t.closest('[data-r-ui]'));
+  }
+
+  function bodyText() {
+    return document.body ? document.body.textContent : '';
+  }
+
+  function textNodes() {
+    var out = [];
+    if (!document.body) return out;
+    var w = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+    for (var n = w.nextNode(); n; n = w.nextNode()) out.push(n);
+    return out;
+  }
+
+  // A range boundary as a place in the chapter's text.
+  function offsetOf(node, offset) {
+    var r = document.createRange();
+    r.setStart(document.body, 0);
+    r.setEnd(node, offset);
+    return r.toString().length;
+  }
+
+  function rangeAt(start, end) {
+    var nodes = textNodes();
+    var pos = 0;
+    var r = document.createRange();
+    var started = false;
+    for (var i = 0; i < nodes.length; i++) {
+      var len = nodes[i].data.length;
+      if (!started && start <= pos + len) { r.setStart(nodes[i], start - pos); started = true; }
+      if (started && end <= pos + len) { r.setEnd(nodes[i], end - pos); return r; }
+      pos += len;
+    }
+    return null;
+  }
+
+  function pageOfRect(r) {
+    var x = rtl ? (viewWidth() - r.right) - window.scrollX : r.left + window.scrollX;
+    return Math.max(0, Math.min(pages - 1, Math.floor(Math.abs(x) / width)));
+  }
+
+  function pageOfOffset(start, fallback) {
+    var r = rangeAt(start, start + 1);
+    var rects = r ? r.getClientRects() : [];
+    return rects.length ? pageOfRect(rects[0]) : Math.floor(fallback * pages + 1e-6);
+  }
+
+  // Where a highlight is now: its place if the text there is still the quote, else the best
+  // match of the quote and its context (the book file changed), else null.
+  function locate(a, text) {
+    if (text.slice(a.start, a.end) === a.quote) return [a.start, a.end];
+    if (!a.quote) return null;
+    var best = -1;
+    var bestScore = -1e9;
+    for (var i = text.indexOf(a.quote); i >= 0; i = text.indexOf(a.quote, i + 1)) {
+      var score = (a.before && text.slice(Math.max(0, i - a.before.length), i) === a.before ? 2 : 0) +
+        (a.after && text.substr(i + a.quote.length, a.after.length) === a.after ? 2 : 0) -
+        Math.abs(i - a.start) / (text.length + 1);
+      if (score > bestScore) { best = i; bestScore = score; }
+    }
+    return best >= 0 ? [best, best + a.quote.length] : null;
+  }
+
+  function wrap(range, a) {
+    var nodes = textNodes();
+    var sc = range.startContainer, so = range.startOffset, ec = range.endContainer, eo = range.endOffset;
+    var inside = false;
+    for (var i = 0; i < nodes.length; i++) {
+      var n = nodes[i];
+      if (n === sc) inside = true;
+      if (!inside) continue;
+      var s = n === sc ? so : 0;
+      var e = n === ec ? eo : n.data.length;
+      var p = n.parentNode;
+      if (e > s && /\S/.test(n.data.slice(s, e)) && p && !(p.closest && p.closest('svg, math, script, style, title'))) {
+        var mid = s > 0 ? n.splitText(s) : n;
+        if (e - s < mid.data.length) mid.splitText(e - s);
+        var m = el('mark', 'r-hl r-c-' + a.color + (a.note ? ' r-has-note' : ''));
+        m.setAttribute('data-ann', a.id);
+        if (a.note) m.title = a.note;
+        mid.parentNode.insertBefore(m, mid);
+        m.appendChild(mid);
+      }
+      if (n === ec) break;
+    }
+  }
+
+  function clearMarks() {
+    var ms = document.querySelectorAll('mark[data-ann]');
+    var parents = [];
+    for (var i = 0; i < ms.length; i++) {
+      var m = ms[i];
+      var p = m.parentNode;
+      while (m.firstChild) p.insertBefore(m.firstChild, m);
+      p.removeChild(m);
+      parents.push(p);
+    }
+    for (var j = 0; j < parents.length; j++) parents[j].normalize();
+  }
+
+  function here(a) {
+    return a.spine === ann.spine && !a.deleted;
+  }
+
+  function render() {
+    clearMarks();
+    var text = bodyText();
+    ann.items.forEach(function (a) {
+      a.lost = false;
+      if (!here(a) || a.bookmark) return;
+      var at = locate(a, text);
+      if (!at) { a.lost = true; return; }
+      if (at[0] !== a.start || at[1] !== a.end) {
+        a.start = at[0];
+        a.end = at[1];
+        post({ type: 'annotations', op: 'moved', id: a.id, start: at[0], end: at[1] });
+      }
+      var r = rangeAt(at[0], at[1]);
+      if (r) wrap(r, a);
+    });
+    placeBookmarks();
+  }
+
+  function placeBookmarks() {
+    bookmarkPages = {};
+    ann.items.forEach(function (a) {
+      if (here(a) && a.bookmark) bookmarkPages[pageOfOffset(a.start, a.progression)] = a.id;
+    });
+    updateRibbon();
+  }
+
+  function updateRibbon() {
+    if (!document.body) return;
+    var on = bookmarkPages.hasOwnProperty(page);
+    if (on && !ribbon) {
+      ribbon = el('div', 'r-ribbon');
+      ribbon.setAttribute('data-r-ui', '');
+      ribbon.setAttribute('role', 'img');
+      ribbon.setAttribute('aria-label', 'This page has a bookmark');
+      root.appendChild(ribbon);
+    }
+    if (ribbon) ribbon.style.display = on ? 'block' : 'none';
+  }
+
+  // The first character on the page shown, for a bookmark.
+  function firstOffsetOnPage() {
+    var cs = getComputedStyle(root);
+    var x = rtl ? viewWidth() - parseFloat(cs.paddingRight) - 4 : parseFloat(cs.paddingLeft) + 4;
+    var top = parseFloat(cs.paddingTop) || 0;
+    for (var y = top + 4; y < window.innerHeight - top; y += 12) {
+      var r = null;
+      if (document.caretRangeFromPoint) r = document.caretRangeFromPoint(x, y);
+      else if (document.caretPositionFromPoint) {
+        var c = document.caretPositionFromPoint(x, y);
+        if (c) { r = document.createRange(); r.setStart(c.offsetNode, c.offset); }
+      }
+      if (r && document.body.contains(r.startContainer) && r.startContainer.nodeType === 3) {
+        return offsetOf(r.startContainer, r.startOffset);
+      }
+    }
+    return Math.floor(progression() * bodyText().length);
+  }
+
+  function bookmark() {
+    closePanel();
+    if (bookmarkPages.hasOwnProperty(page)) {
+      post({ type: 'annotations', op: 'delete', id: bookmarkPages[page] });
+      return;
+    }
+    var start = firstOffsetOnPage();
+    var quote = bodyText().substr(start, 160).replace(/\s+/g, ' ').trim().slice(0, 100);
+    post({ type: 'annotations', op: 'bookmark', start: start, end: start, progression: progression(), quote: quote });
+  }
+
+  // The selection as places in the text, without spaces at either end; null if there is none.
+  function selection() {
+    var sel = window.getSelection();
+    if (!sel || sel.isCollapsed || !sel.rangeCount || !document.body) return null;
+    var r = sel.getRangeAt(0);
+    if (!document.body.contains(r.commonAncestorContainer) && r.commonAncestorContainer !== document.body) return null;
+    var start = offsetOf(r.startContainer, r.startOffset);
+    var end = offsetOf(r.endContainer, r.endOffset);
+    var t = bodyText();
+    while (start < end && /\s/.test(t.charAt(start))) start++;
+    while (end > start && /\s/.test(t.charAt(end - 1))) end--;
+    if (end <= start) return null;
+    return { start: start, end: Math.min(end, start + MAX_QUOTE) };
+  }
+
+  function add(color, withNote) {
+    var s = selection() || lastSel;
+    if (!s) return;
+    var t = bodyText();
+    var r = rangeAt(s.start, s.end);
+    var rects = r ? r.getClientRects() : [];
+    var p = rects.length ? pageOfRect(rects[0]) / pages : progression();
+    lastColor = color;
+    noteAfterAdd = withNote;
+    post({
+      type: 'annotations', op: 'add', start: s.start, end: s.end, progression: p,
+      quote: t.slice(s.start, s.end), before: t.slice(Math.max(0, s.start - 32), s.start),
+      after: t.slice(s.end, s.end + 32), color: color, note: ''
+    });
+    var sel = window.getSelection();
+    if (sel) sel.removeAllRanges();
+    hideBar();
+  }
+
+  function find(id) {
+    for (var i = 0; i < ann.items.length; i++) if (ann.items[i].id === id) return ann.items[i];
+    return null;
+  }
+
+  function hideBar() {
+    if (bar) bar.style.display = 'none';
+    barFor = null;
+  }
+
+  // The bar: colours, Note, and Delete for a highlight already made.
+  function showBar(rects, id) {
+    if (!rects || !rects.length) return;
+    if (!bar) {
+      bar = el('div', 'r-ui r-bar');
+      bar.setAttribute('data-r-ui', '');
+      bar.setAttribute('role', 'toolbar');
+      bar.addEventListener('mousedown', function (e) { barPress = true; e.preventDefault(); });
+      bar.addEventListener('touchstart', function () { barPress = true; }, { passive: true });
+      root.appendChild(bar);
+    }
+    barFor = id;
+    var a = id ? find(id) : null;
+    bar.textContent = '';
+    bar.setAttribute('aria-label', a ? 'Highlight' : 'Highlight the selected text');
+    ann.colors.forEach(function (c) {
+      var current = a && a.color === c;
+      var b = button(current ? '✓' : '', 'r-swatch r-c-' + c, function () {
+        if (a) { lastColor = c; post({ type: 'annotations', op: 'color', id: a.id, color: c }); hideBar(); }
+        else add(c, false);
+      }, (NAMES[c] || c) + ' highlight');
+      if (a) b.setAttribute('aria-pressed', current ? 'true' : 'false');
+      bar.appendChild(b);
+    });
+    bar.appendChild(button(a && a.note ? 'Edit note' : 'Note', 'r-btn', function () {
+      if (a) { hideBar(); openNote(a.id); } else add(lastColor, true);
+    }));
+    if (a) {
+      bar.appendChild(button('Delete', 'r-btn', function () {
+        hideBar();
+        post({ type: 'annotations', op: 'delete', id: a.id });
+      }, 'Delete highlight'));
+    }
+    bar.style.display = 'flex';
+    bar.style.left = '0px';
+    bar.style.top = '0px';
+    var bw = bar.offsetWidth, bh = bar.offsetHeight, vw = viewWidth(), vh = window.innerHeight;
+    var first = rects[0], last = rects[rects.length - 1];
+    // Below the selection (the system's own menu goes above it), above it if there's no room.
+    var top = last.bottom + 10;
+    if (top + bh > vh - 8) top = first.top - bh - 10;
+    top = Math.max(8, Math.min(vh - bh - 8, top));
+    var left = Math.max(8, Math.min(vw - bw - 8, (last.left + last.right) / 2 - bw / 2));
+    bar.style.left = left + 'px';
+    bar.style.top = top + 'px';
+  }
+
+  function onSelection() {
+    if (mouseDown || panel) return;
+    var s = selection();
+    if (s) {
+      lastSel = s;
+      var sel = window.getSelection();
+      showBar(sel.getRangeAt(0).getClientRects(), null);
+    } else if (!barPress && !barFor) {
+      hideBar();
+    }
+  }
+
+  function openPanel(kind, label) {
+    closePanel();
+    hideBar();
+    panelBack = document.activeElement;
+    panel = el('div', 'r-ui r-panel r-panel-' + kind);
+    panel.setAttribute('data-r-ui', '');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', label);
+    root.appendChild(panel);
+    post({ type: 'panel', open: true });
+    return panel;
+  }
+
+  function closePanel() {
+    if (!panel) return;
+    panel.remove();
+    panel = null;
+    post({ type: 'panel', open: false });
+    if (panelBack && panelBack.focus) panelBack.focus();
+    panelBack = null;
+  }
+
+  function quoteBlock(a) {
+    var q = el('blockquote', 'r-quote', a.bookmark ? a.quote : a.quote);
+    if (!a.bookmark) q.className += ' r-c-' + a.color;
+    return q;
+  }
+
+  function openNote(id) {
+    var a = find(id);
+    if (!a) return;
+    var p = openPanel('note', 'Note');
+    p.appendChild(el('h2', 'r-title', a.note ? 'Edit note' : 'Add a note'));
+    p.appendChild(quoteBlock(a));
+    var box = el('textarea', 'r-text');
+    box.value = a.note || '';
+    box.setAttribute('aria-label', 'Note');
+    box.maxLength = 10000;
+    p.appendChild(box);
+    var row = el('div', 'r-row');
+    var save = function () { post({ type: 'annotations', op: 'note', id: a.id, note: box.value }); closePanel(); };
+    row.appendChild(button('Cancel', 'r-btn', closePanel));
+    row.appendChild(button('Save', 'r-btn r-primary', save));
+    p.appendChild(row);
+    box.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); save(); }
+    });
+    box.focus();
+  }
+
+  function chapterName(a) {
+    return a.chapter || ('Chapter ' + (a.spine + 1));
+  }
+
+  function listItem(a, deleted) {
+    var li = el('li', 'r-item');
+    var head = el('div', 'r-meta');
+    head.appendChild(el('span', 'r-chip' + (a.bookmark ? ' r-chip-bm' : ' r-c-' + a.color)));
+    head.appendChild(el('span', '', (a.bookmark ? 'Bookmark' : (NAMES[a.color] || a.color)) + ' · ' + a.date));
+    li.appendChild(head);
+    li.appendChild(el('p', 'r-q', a.quote));
+    if (a.note) li.appendChild(el('p', 'r-note', a.note));
+    if (a.lost) li.appendChild(el('p', 'r-lost', 'This text is no longer in the book file. The note is kept.'));
+    var row = el('div', 'r-row');
+    if (deleted) {
+      row.appendChild(button('Restore', 'r-btn', function () { post({ type: 'annotations', op: 'restore', id: a.id }); }, 'Restore: ' + a.quote.slice(0, 60)));
+    } else {
+      row.appendChild(button('Go to', 'r-btn', function () { goToItem(a); }, 'Go to: ' + a.quote.slice(0, 60)));
+      if (!a.bookmark) row.appendChild(button(a.note ? 'Edit note' : 'Add note', 'r-btn', function () { openNote(a.id); }));
+      row.appendChild(button('Delete', 'r-btn', function () { post({ type: 'annotations', op: 'delete', id: a.id }); }, 'Delete: ' + a.quote.slice(0, 60)));
+    }
+    li.appendChild(row);
+    return li;
+  }
+
+  function goToItem(a) {
+    closePanel();
+    if (a.spine === ann.spine) {
+      var m = document.querySelector('mark[data-ann="' + a.id + '"]');
+      show(m ? pageOf(m) : pageOfOffset(a.start, a.progression));
+    } else {
+      post({ type: 'goto', spine: a.spine, progression: a.progression });
+    }
+  }
+
+  function notebook() {
+    var p = openPanel('list', 'Notes and highlights');
+    copied = false;
+    fillNotebook(p);
+    var first = p.querySelector('button');
+    if (first) first.focus();
+  }
+
+  function fillNotebook(p) {
+    var scroll = p.scrollTop;
+    p.textContent = '';
+    var head = el('div', 'r-head');
+    head.appendChild(el('h2', 'r-title', 'Notes'));
+    var live = ann.items.filter(function (a) { return !a.deleted; });
+    var gone = ann.items.filter(function (a) { return a.deleted; });
+    if (live.length) head.appendChild(button(copied ? 'Copied' : 'Copy as Markdown', 'r-btn', function () { post({ type: 'annotations', op: 'export' }); }, 'Copy all notes and highlights as Markdown'));
+    head.appendChild(button('Close', 'r-btn r-primary', closePanel));
+    p.appendChild(head);
+    if (!live.length) p.appendChild(el('p', 'r-empty', 'No highlights yet. Select some text to highlight it or add a note.'));
+    var chapter = null, list = null;
+    live.forEach(function (a) {
+      if (chapter !== a.spine) {
+        chapter = a.spine;
+        p.appendChild(el('h3', 'r-chapter', chapterName(a)));
+        list = el('ul', 'r-list');
+        p.appendChild(list);
+      }
+      list.appendChild(listItem(a, false));
+    });
+    if (gone.length) {
+      var d = el('details', 'r-gone');
+      d.appendChild(el('summary', '', 'Recently deleted (' + gone.length + ')'));
+      d.appendChild(el('p', 'r-empty', 'Kept for 30 days.'));
+      var ul = el('ul', 'r-list');
+      gone.forEach(function (a) { ul.appendChild(listItem(a, true)); });
+      d.appendChild(ul);
+      p.appendChild(d);
+    }
+    p.scrollTop = scroll;
+  }
+
+  function annotations(answer) {
+    if (!answer || !answer.items) return;
+    var openGone = panel && panel.querySelector('details[open]');
+    ann.items = answer.items;
+    if (answer.colors && answer.colors.length) ann.colors = answer.colors;
+    if (typeof answer.spine === 'number') ann.spine = answer.spine;
+    render();
+    if (answer.markdown) {
+      post({ type: 'copy', text: answer.markdown });
+      copied = true;
+    }
+    if (panel && panel.className.indexOf('r-panel-list') >= 0) {
+      fillNotebook(panel);
+      if (openGone) { var d = panel.querySelector('details'); if (d) d.open = true; }
+    }
+    if (answer.added && noteAfterAdd) {
+      noteAfterAdd = false;
+      openNote(answer.added);
+    }
+  }
+
+  document.addEventListener('selectionchange', onSelection);
+  document.addEventListener('mousedown', function (e) { if (!ui(e.target) && e.button === 0) mouseDown = true; }, true);
+  document.addEventListener('mouseup', function () {
+    if (!mouseDown) return;
+    mouseDown = false;
+    onSelection();
+  }, true);
 
   window.reader = {
     next: next,
     prev: prev,
     restyle: restyle,
     goTo: function (p) { show(Math.floor(p * pages + 1e-6)); },
+    annotations: annotations,
+    notebook: notebook,
+    bookmark: bookmark,
     state: function () { return JSON.stringify({ page: page, pages: pages, progression: progression() }); }
   };
 

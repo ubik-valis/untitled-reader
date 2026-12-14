@@ -82,3 +82,144 @@ pre {
 ::selection {
   background: rgba(255, 200, 0, 0.45);
 }
+
+/* Highlights. Translucent, so they work on light and dark pages; a note adds a dotted
+   underline, so it doesn't rely on colour alone. "body mark" beats the "body *" rule above. */
+body mark.r-hl {
+  color: inherit !important;
+  border-radius: 2px;
+  cursor: pointer;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+body mark.r-hl.r-has-note {
+  text-decoration: underline dotted !important;
+  text-decoration-thickness: 2px !important;
+  text-underline-offset: 3px;
+}
+body mark.r-c-yellow, .r-ui .r-c-yellow { background-color: rgba(255, 204, 0, 0.40) !important; }
+body mark.r-c-green, .r-ui .r-c-green { background-color: rgba(76, 175, 80, 0.34) !important; }
+body mark.r-c-blue, .r-ui .r-c-blue { background-color: rgba(66, 133, 244, 0.32) !important; }
+body mark.r-c-pink, .r-ui .r-c-pink { background-color: rgba(240, 98, 146, 0.34) !important; }
+body mark.r-c-purple, .r-ui .r-c-purple { background-color: rgba(149, 117, 205, 0.38) !important; }
+body mark.r-c-orange, .r-ui .r-c-orange { background-color: rgba(255, 152, 0, 0.38) !important; }
+
+/* The colour bar, the note editor and the notes list sit outside <body>, so the book's own
+   styles and the page columns never reach them. */
+.r-ui {
+  all: initial;
+  position: fixed;
+  z-index: 2147483000;
+  box-sizing: border-box;
+  font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Cantarell, sans-serif;
+  color: var(--r-fg, #1a1a1a);
+  background: var(--r-bar, #f3eee4);
+  border: 1px solid color-mix(in srgb, var(--r-fg, #1a1a1a) 18%, transparent);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.22);
+  -webkit-text-size-adjust: 100%;
+  touch-action: manipulation;
+}
+.r-ui * { box-sizing: border-box; font: inherit; color: inherit; text-indent: 0 !important; letter-spacing: normal; text-align: start; }
+.r-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 22px;
+}
+.r-swatch {
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  border: 2px solid color-mix(in srgb, var(--r-fg, #1a1a1a) 25%, transparent);
+  padding: 0;
+  cursor: pointer;
+  font-weight: 700;
+  line-height: 26px;
+  text-align: center;
+}
+.r-btn {
+  -webkit-appearance: none;
+  appearance: none;
+  min-height: 32px;
+  padding: 4px 12px;
+  border-radius: 16px;
+  border: 1px solid color-mix(in srgb, var(--r-fg, #1a1a1a) 25%, transparent);
+  background: transparent;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.r-btn.r-primary {
+  background: var(--r-accent, #9a4722);
+  border-color: var(--r-accent, #9a4722);
+  color: var(--r-bg, #fff);
+}
+.r-ui button:focus-visible, .r-ui textarea:focus-visible, .r-ui summary:focus-visible {
+  outline: 2px solid var(--r-accent, #9a4722);
+  outline-offset: 2px;
+}
+.r-panel {
+  display: block;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(640px, calc(100vw - 24px));
+  border-radius: 14px;
+  padding: 16px 18px;
+  background: var(--r-bg, #fbf8f2);
+  overflow: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+.r-panel-note { top: 12px; max-height: calc(100vh - 24px); }
+.r-panel-list { top: 12px; bottom: 12px; }
+.r-title { display: block; margin: 0 0 10px; font-size: 19px; font-weight: 650; }
+.r-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
+.r-head .r-title { margin: 0 auto 0 0; }
+.r-quote {
+  display: block;
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  max-height: 7.5em;
+  overflow: hidden;
+  font-family: Charter, "Iowan Old Style", Georgia, "Noto Serif", serif;
+}
+.r-text {
+  display: block;
+  width: 100%;
+  min-height: 8em;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--r-fg, #1a1a1a) 30%, transparent);
+  background: var(--r-bg, #fff);
+  resize: vertical;
+  font-size: 16px;
+}
+.r-row { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; margin-top: 10px; }
+.r-chapter { display: block; margin: 18px 0 6px; font-size: 13px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--r-quiet, #5a5045); }
+.r-list { display: block; list-style: none; margin: 0; padding: 0; }
+.r-item { display: block; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--r-fg, #1a1a1a) 12%, transparent); }
+.r-meta { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--r-quiet, #5a5045); }
+.r-chip { display: inline-block; width: 12px; height: 12px; border-radius: 50%; border: 1px solid color-mix(in srgb, var(--r-fg, #1a1a1a) 30%, transparent); }
+.r-chip-bm { border-radius: 2px; background: var(--r-accent, #9a4722); }
+.r-q { display: block; margin: 4px 0 0; font-family: Charter, "Iowan Old Style", Georgia, "Noto Serif", serif; }
+.r-note { display: block; margin: 6px 0 0; padding-left: 10px; border-left: 3px solid var(--r-accent, #9a4722); white-space: pre-wrap; }
+.r-lost, .r-empty { display: block; margin: 6px 0 0; font-size: 13px; color: var(--r-quiet, #5a5045); }
+.r-gone { display: block; margin-top: 18px; }
+.r-gone summary { cursor: pointer; color: var(--r-quiet, #5a5045); }
+.r-item .r-row { justify-content: flex-start; margin-top: 6px; }
+
+/* A bookmarked page: a small ribbon in the top corner. */
+.r-ribbon {
+  all: initial;
+  position: fixed;
+  top: 0;
+  right: 18px;
+  width: 14px;
+  height: 22px;
+  z-index: 2147482000;
+  background: var(--r-accent, #9a4722);
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 75%, 0 100%);
+  pointer-events: none;
+}

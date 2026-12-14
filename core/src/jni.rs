@@ -432,3 +432,14 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_readingDeleteHistor
         }
     })
 }
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_annotations(env: *mut JNIEnv, _: jclass, handle: jlong, book_handle: jlong, key: jstring, spine: jint, message: jstring, time: jlong) -> jstring {
+    guard(ptr::null_mut(), || {
+        let (Some(s), Some(k)) = (unsafe { session(handle) }, unsafe { get_string(env, key) }) else { return ptr::null_mut() };
+        let msg = unsafe { get_string(env, message) }.unwrap_or_default();
+        let meta = unsafe { book(book_handle) }.map(|b| &b.meta);
+        let out = crate::annotations::apply(s, meta, &k, spine.max(0) as u32, &msg, time.max(0) as u64);
+        unsafe { new_string(env, &out) }
+    })
+}

@@ -31,6 +31,11 @@
     <string name="open">Open</string>
     <string name="cancel">Cancel</string>
     <string name="contents">Contents</string>
+    <!-- Highlights, notes and bookmarks (docs/ANNOTATIONS.md) -->
+    <string name="bookmark">Bookmark</string>
+    <string name="bookmark_page">Bookmark page</string>
+    <string name="notes">Notes</string>
+    <string name="notes_and_highlights">Notes and highlights</string>
     <string name="theme">Theme</string>
     <string name="smaller">Smaller text</string>
     <string name="larger">Larger text</string>

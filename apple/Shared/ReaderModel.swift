@@ -19,6 +19,8 @@ final class ReaderModel {
     private(set) var progression = 0.0
     var showsControls = false
     var externalLink: URL?
+    /// The page's note editor or notes list is open: keys belong to the page.
+    private(set) var pagePanelOpen = false
     /// Time from opening the book to its first page on screen, for the P0 measurements.
     private(set) var firstPageMs: Double?
     var settings: ReadingSettings {
@@ -79,8 +81,23 @@ final class ReaderModel {
 
     func next() { webView.evaluateJavaScript("reader.next()") }
     func previous() { webView.evaluateJavaScript("reader.prev()") }
+    func showNotes() {
+        showsControls = false
+        webView.evaluateJavaScript("reader.notebook()")
+    }
+    func toggleBookmark() { webView.evaluateJavaScript("reader.bookmark()") }
 
-    func handle(_ m: PageMessage) {
+    /// Passes a highlight or note message to the core and its answer back to the page.
+    private func annotations(_ message: String) {
+        let shownSpine = spine
+        SyncManager.shared.annotations(book: book, key: syncKey, spine: spine, message: message) { [weak self] answer in
+            // A chapter opened meanwhile gets its own list when it is ready.
+            guard let self, self.spine == shownSpine else { return }
+            self.webView.evaluateJavaScript("reader.annotations(\(answer))")
+        }
+    }
+
+    func handle(_ m: PageMessage, raw: String = "") {
         #if DEBUG
         log.debug("message \(m.type, privacy: .public) page \(m.page ?? -1, privacy: .public)/\(m.pages ?? -1, privacy: .public)")
         #endif
@@ -95,6 +112,7 @@ final class ReaderModel {
             if m.type == "page" {
                 SyncManager.shared.positionChanged(key: syncKey, spine: spine, progression: progression)
             }
+            if m.type == "ready" { annotations(#"{"op":"list"}"#) }
             if m.type == "ready", firstPageMs == nil {
                 let d = ContinuousClock.now - openedAt
                 let ms = Double(d.components.seconds) * 1000 + Double(d.components.attoseconds) / 1e15
@@ -109,6 +127,21 @@ final class ReaderModel {
             }
         case "menu":
             showsControls.toggle()
+        case "annotations":
+            annotations(raw)
+        case "goto":
+            if let s = m.spine { load(spine: s, fragment: "rp=\(m.progression ?? 0)") }
+        case "copy":
+            if let text = m.text {
+                #if os(macOS)
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                #else
+                UIPasteboard.general.string = text
+                #endif
+            }
+        case "panel":
+            pagePanelOpen = m.open ?? false
         case "link":
             if let href = m.href { go(to: href) }
         case "external":

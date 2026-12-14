@@ -254,6 +254,27 @@ object Sync {
     }
 
     /**
+     * Highlights, notes and bookmarks: passes one message from the page script to the core and
+     * gives the answer to [done] on the main thread (null if the core gave none). They live in
+     * the sync state with sync on or off; with sync on they reach the other devices. Runs in
+     * order on the reading thread, as a running sync holds the state.
+     */
+    fun annotations(book: Book, key: String, spine: Int, message: String, done: (String?) -> Unit) {
+        val time = System.currentTimeMillis()
+        reader.execute {
+            val h = openHandle()
+            val b = book.coreHandle
+            val answer = if (h == 0L || b == 0L) null else Core.annotations(h, b, key, spine, message, time)
+            main.post { done(answer) }
+        }
+    }
+
+    /** Closes [book] after the annotation calls already queued for it, which still use it. */
+    fun closeLater(book: Book) {
+        reader.execute { book.close() }
+    }
+
+    /**
      * Tests the place first (on the sync thread); only when it works, saves the WebDAV settings,
      * turns sync on and syncs at once. A failed test saves nothing and shows in [Status.problem].
      * A blank [password] keeps the saved one, but only for the same address and user, so a saved

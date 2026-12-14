@@ -3,6 +3,8 @@ package com.ubik.reader.app
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -156,7 +158,8 @@ class ReaderActivity : Activity(), Sync.Listener {
     override fun onDestroy() {
         Sync.removeListener(this)
         if (::web.isInitialized) web.destroy()
-        if (::book.isInitialized) book.close()
+        // After any annotation call still queued for the book.
+        if (::book.isInitialized) Sync.closeLater(book)
         super.onDestroy()
         // Closing a book sends its position.
         if (isFinishing && positionKey.isNotEmpty()) Sync.syncSoon()
@@ -186,7 +189,7 @@ class ReaderActivity : Activity(), Sync.Listener {
             barButtons += this
         }
 
-    /** Library, the book's title, Contents. */
+    /** Library, the book's title, Bookmark, Notes, Contents. */
     private fun buildTopBar(): LinearLayout {
         titleView = TextView(this).apply {
             text = book.title
@@ -203,6 +206,13 @@ class ReaderActivity : Activity(), Sync.Listener {
             setPadding(dp(4), dp(4), dp(4), dp(4))
             addView(barButton("‹", getString(R.string.library)) { finish() })
             addView(titleView, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(barButton(getString(R.string.bookmark), getString(R.string.bookmark_page)) {
+                web.evaluateJavascript("reader.bookmark()", null)
+            }.apply { textSize = 15f })
+            addView(barButton(getString(R.string.notes), getString(R.string.notes_and_highlights)) {
+                showControls(false)
+                web.evaluateJavascript("reader.notebook()", null)
+            }.apply { textSize = 15f })
             addView(barButton("☰", getString(R.string.contents)) { showContents() })
         }
     }
@@ -343,6 +353,17 @@ class ReaderActivity : Activity(), Sync.Listener {
         statusRow.contentDescription = "$chapter, $status"
     }
 
+    /**
+     * Highlights, notes and bookmarks: the message goes to the core unchanged, the answer (JSON,
+     * which is valid JavaScript) back to the page (docs/ANNOTATIONS.md).
+     */
+    private fun annotations(message: String) {
+        if (positionKey.isEmpty()) return
+        Sync.annotations(book, positionKey, spine, message) { answer ->
+            if (answer != null && !isDestroyed) web.evaluateJavascript("reader.annotations($answer)", null)
+        }
+    }
+
     /** Messages from the page script; see reader-js/reader.js. */
     private fun handle(json: String) {
         if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0) Log.d(TAG, "message $json")
@@ -361,6 +382,7 @@ class ReaderActivity : Activity(), Sync.Listener {
                 // Only a real page change goes to the other devices, not opening the book.
                 if (m.optString("type") == "page") Sync.set(positionKey, Sync.positionValue(spine, progression))
                 updateFooter()
+                if (m.optString("type") == "ready") annotations("""{"op":"list"}""")
                 if (!firstPageLogged && m.optString("type") == "ready") {
                     firstPageLogged = true
                     Log.i(TAG, "first page after ${SystemClock.elapsedRealtime() - openedAt} ms")
@@ -373,6 +395,13 @@ class ReaderActivity : Activity(), Sync.Listener {
             }
             "menu" -> showControls(topBar.visibility != View.VISIBLE)
             "link" -> go(m.optString("href"))
+            "annotations" -> annotations(json)
+            "goto" -> if (m.has("spine")) load(m.optInt("spine"), "rp=${m.optDouble("progression", 0.0).takeIf { it.isFinite() } ?: 0.0}")
+            "copy" -> {
+                val clipboard = getSystemService(ClipboardManager::class.java)
+                clipboard?.setPrimaryClip(ClipData.newPlainText("Notes", m.optString("text")))
+            }
+            // "panel" needs nothing: this screen has no keyboard shortcuts of its own for page turns.
             "external" -> {
                 val uri = Uri.parse(m.optString("href"))
                 if (uri.scheme in setOf("http", "https", "mailto")) {

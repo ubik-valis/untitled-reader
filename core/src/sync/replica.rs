@@ -122,6 +122,15 @@ impl Replica {
         self.entries.iter().filter_map(|(k, e)| e.change.value.clone().map(|v| (k.clone(), v))).collect()
     }
 
+    /// Values whose keys start with `prefix`, by key.
+    pub fn values_with_prefix(&self, prefix: &str) -> BTreeMap<String, String> {
+        self.entries
+            .range(prefix.to_string()..)
+            .take_while(|(k, _)| k.starts_with(prefix))
+            .filter_map(|(k, e)| e.change.value.clone().map(|v| (k.clone(), v)))
+            .collect()
+    }
+
     /// Changes made here and not yet written to the store.
     pub fn pending(&self) -> usize {
         self.entries.values().filter(|e| e.pending).count()
