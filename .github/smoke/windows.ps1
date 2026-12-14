@@ -171,6 +171,8 @@ Press 'Contents' 731 24; Shot 'contents'
 # Highlights and notes (docs/ANNOTATIONS.md): select a line of text, take the colour bar's first
 # colour (found by its accessible name inside the page), bookmark the page, open the notes list.
 # Double-click a word on the first line (selects it), then widen the selection by dragging.
+# Page 1 starts with a heading and blank space; one page on, the first line is text.
+[W]::Key(0x1B); Start-Sleep 1; [W]::Key(0x27); Start-Sleep 1; Shot 'before-selection'
 [W]::DoubleClick(240, 95); Start-Sleep 1; Shot 'selection-bar'
 Press 'Yellow highlight' 145 138; Shot 'highlighted'
 [W]::Click(450, 380); Start-Sleep 1
