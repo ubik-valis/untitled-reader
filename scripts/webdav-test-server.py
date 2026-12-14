@@ -111,4 +111,10 @@ class Dav(BaseHTTPRequestHandler):
 
 os.makedirs(ROOT, exist_ok=True)
 print(f"WebDAV test server on http://127.0.0.1:{PORT}/ serving {ROOT}", flush=True)
-ThreadingHTTPServer(("127.0.0.1", PORT), Dav).serve_forever()
+class Server(ThreadingHTTPServer):
+    # The default backlog of 5 is too short for a client sending several requests at once over
+    # new connections: Windows then refuses some of them outright.
+    request_queue_size = 128
+
+
+Server(("127.0.0.1", PORT), Dav).serve_forever()

@@ -355,9 +355,14 @@ public sealed class CoreSync : IDisposable
             }
             return 0;
         }
-        catch
+        catch (Exception e)
         {
+            // Kind and message only, for tests and support: never the request (its headers hold the password).
+            LastSendError = e.GetType().Name + ": " + e.Message + (e.InnerException is { } i ? " (" + i.GetType().Name + ": " + i.Message + ")" : "");
             return 1;
         }
     }
+
+    /// <summary>Why the last WebDAV request couldn't be sent, without anything secret; null if none failed.</summary>
+    internal static string? LastSendError { get; private set; }
 }

@@ -124,9 +124,9 @@ public class CoreSyncTests
             using var desktop = Device(dir, "desktop");
             laptop.Set("pos/id:urn:isbn:9", CoreSync.PositionValue(7, 0.5), CoreSync.NowMs);
             var first = laptop.RunWebDav(library, user, password, CoreSync.NowMs);
-            Assert.True(first.Ok, first.Message);
+            Assert.True(first.Ok, first.Message + " / " + CoreSync.LastSendError);
             var second = desktop.RunWebDav(library, user, password, CoreSync.NowMs);
-            Assert.True(second.Ok, second.Message);
+            Assert.True(second.Ok, second.Message + " / " + CoreSync.LastSendError);
             Assert.Equal(2, second.Devices);
             Assert.Equal("7 0.50000", desktop.Get("pos/id:urn:isbn:9"));
 
