@@ -1,6 +1,6 @@
 # Makes a release. Either push a tag such as v0.2.0, or start "Release" in the Actions tab and
 # type the version: it builds every platform from main, installs each package on clean systems
-# (install-test.yml), and only then tags the commit and publishes the downloads as a pre-release.
+# (install-test.yml), and only then tags the commit and publishes the downloads as the latest release.
 # "Practice run" does everything except tagging and publishing.
 # The builds are unsigned test builds until signing keys are added (see README).
 name: Release
@@ -73,10 +73,10 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
-      - name: Publish pre-release
+      - name: Publish the release (marked latest so it shows on the project page)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v${{ needs.version.outputs.number }}"
-          gh release create "$tag" dist/* --prerelease --verify-tag --generate-notes \
+          gh release create "$tag" dist/* --latest --verify-tag --generate-notes \
             --title "$tag (test build)" --notes-file .github/release-notes.md
