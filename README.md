@@ -109,6 +109,8 @@ Issues and pull requests are welcome! Please keep it:
 - 📜 **Permissively licensed:** MIT, Apache-2.0, BSD and similar only.
 - ✅ **Tested:** add a test for what you change, and keep CI green.
 
+🔏 How Windows builds get signed: [code signing policy](docs/CODE-SIGNING.md).
+
 🛡️ Found a security problem? Please report it privately as described in [SECURITY.md](SECURITY.md).
 
 ## 📄 License
