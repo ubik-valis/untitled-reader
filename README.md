@@ -41,17 +41,17 @@
 
 ## ⬇️ Install
 
-Go to the **[latest release](https://github.com/ubik-valis/untitled-reader/releases/latest)** and
-download the file for your device:
+Click the download for your device. The links always get the newest version
+([all files and release notes](https://github.com/ubik-valis/untitled-reader/releases/latest)).
 
-| | Your device | Download this file |
+| | Your device | Download |
 |---|---|---|
-| 🪟 | **Windows** (most PCs) | `…-windows-x64-setup.exe` |
-| 🪟 | **Windows on Arm** (e.g. Snapdragon laptops) | `…-windows-arm64-setup.exe` |
-| 🍎 | **Mac** | `…-macOS.pkg` |
-| 🐧 | **Ubuntu, Debian** | `…-linux-x86_64.deb` (or `aarch64` for Arm) |
-| 🐧 | **Fedora, openSUSE** | `…-linux-x86_64.rpm` (or `aarch64` for Arm) |
-| 🤖 | **Android** | `…-android-test.apk` |
+| 🪟 | **Windows** (most PCs) | [⬇️ Windows installer](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-windows-x64-setup.exe) |
+| 🪟 | **Windows on Arm** (e.g. Snapdragon laptops) | [⬇️ Windows on Arm installer](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-windows-arm64-setup.exe) |
+| 🍎 | **Mac** (Apple silicon and Intel) | [⬇️ Mac installer](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-macOS.pkg) |
+| 🐧 | **Ubuntu, Debian** | [⬇️ .deb for x86_64](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-linux-x86_64.deb) · [⬇️ .deb for Arm](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-linux-aarch64.deb) |
+| 🐧 | **Fedora, openSUSE** | [⬇️ .rpm for x86_64](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-linux-x86_64.rpm) · [⬇️ .rpm for Arm](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-linux-aarch64.rpm) |
+| 🤖 | **Android** | [⬇️ Android app (APK)](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-android-test.apk) |
 | 📱 | **iPhone, iPad** | Not yet: Apple only allows TestFlight or the App Store |
 
 ⚠️ The test versions aren't signed yet, so your system warns you the first time. That's expected:
@@ -69,12 +69,12 @@ download the file for your device:
 
 - **Windows:** Windows 10 (1809) or later. Windows 11 already has everything needed; on Windows 10
   without WebView2 the installer says so and links to Microsoft's download. Installs for your user
-  only; remove it in **Settings → Apps**. There's also a `.zip` if you'd rather not install.
-- **Mac:** macOS 26 or later, Apple silicon or Intel. There's also a `.zip`.
+  only; remove it in **Settings → Apps**. There's also a [zip for x64](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-windows-x64.zip) and one [for Arm](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-windows-arm64.zip) if you'd rather not install.
+- **Mac:** macOS 26 or later, Apple silicon or Intel. There's also a [zip](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-macOS-universal.zip).
 - **Linux:** needs GTK 4 and WebKitGTK 6.0 (the packages install them). Debian 13, Ubuntu 24.04,
-  Fedora 40 or later. The `.tar.gz` contains `INSTALL.md`.
+  Fedora 40 or later. Or use the [x86_64](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-linux-x86_64.tar.gz) or [Arm](https://github.com/ubik-valis/untitled-reader/releases/latest/download/UntitledReader-linux-aarch64.tar.gz) `.tar.gz` with its `INSTALL.md`.
 - **Android:** Android 10 or later.
-- **Checksums:** every release has `SHA256SUMS.txt`. Check with
+- **Checksums:** every release has [`SHA256SUMS.txt`](https://github.com/ubik-valis/untitled-reader/releases/latest/download/SHA256SUMS.txt). Check with
   `shasum -a 256 -c SHA256SUMS.txt --ignore-missing`.
 </details>
 

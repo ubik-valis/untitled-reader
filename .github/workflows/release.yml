@@ -71,6 +71,12 @@ jobs:
         with:
           path: dist
           merge-multiple: true
+      - name: Names without the version
+        # So the README can link .../releases/latest/download/<name> and always get the newest file.
+        run: |
+          cd dist
+          for f in UntitledReader-${{ needs.version.outputs.number }}-*; do mv "$f" "UntitledReader-${f#UntitledReader-${{ needs.version.outputs.number }}-}"; done
+          ls
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
       - name: Publish the release (marked latest so it shows on the project page)
