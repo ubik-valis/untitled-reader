@@ -98,18 +98,6 @@ jobs:
           if (-not $link) { throw "No Start menu entry" }
           Write-Host "Installed: $exe, Start menu: $($link.Name)"
           "INSTALLED=$exe" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
-      - name: Start a local WebDAV server to sync with
-        shell: pwsh
-        run: |
-          $log = "$env:RUNNER_TEMP\dav-8081.log"
-          Start-Process python -ArgumentList "-I scripts/webdav-test-server.py $env:RUNNER_TEMP\dav 8081 smoke smoke-only-password" -RedirectStandardOutput "$log.out" -RedirectStandardError $log
-          # Wait until it answers (a cold runner can take longer than a fixed pause); show why if not.
-          $up = $false
-          for ($i = 0; $i -lt 60 -and -not $up; $i++) {
-            try { $c = [System.Net.Sockets.TcpClient]::new('127.0.0.1', 8081); $c.Dispose(); $up = $true } catch { Start-Sleep -Milliseconds 500 }
-          }
-          if (-not $up) { Get-Content $log, "$log.out" -ErrorAction SilentlyContinue; throw "The WebDAV test server did not start" }
-          Write-Host "WebDAV test server is up on port 8081"
       - name: Keep crash dumps of the app
         shell: powershell
         run: |
@@ -120,9 +108,19 @@ jobs:
       - name: Run and click through
         shell: powershell
         run: |
+          # The WebDAV test server runs in this same step (one started in an earlier step was sometimes gone).
+          $davlog = "$env:RUNNER_TEMP\dav-8081.log"
+          Start-Process python -ArgumentList "-I scripts/webdav-test-server.py $env:RUNNER_TEMP\dav 8081 smoke smoke-only-password" -RedirectStandardOutput "$davlog.out" -RedirectStandardError $davlog
+          $up = $false
+          for ($i = 0; $i -lt 60 -and -not $up; $i++) {
+            try { $c = New-Object System.Net.Sockets.TcpClient('127.0.0.1', 8081); $c.Close(); $up = $true } catch { Start-Sleep -Milliseconds 500 }
+          }
+          if (-not $up) { Get-Content $davlog, "$davlog.out" -ErrorAction SilentlyContinue; throw "The WebDAV test server did not start" }
+          Write-Host "WebDAV test server is up on port 8081"
           $exe = if ($env:INSTALLED) { Get-Item $env:INSTALLED } else { Get-ChildItem rel -Recurse -Filter UntitledReader.exe | Select-Object -First 1 }
           Write-Host "app: $($exe.FullName)"
           .github/smoke/windows.ps1 -App $exe.FullName -Out shots -Dav 'http://127.0.0.1:8081/Reader/'
+          Write-Host "WebDAV test server log (last lines):"; Get-Content $davlog -Tail 25 -ErrorAction SilentlyContinue
       - name: Show the app's crash log, if any
         if: always()
         shell: powershell

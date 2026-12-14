@@ -18,6 +18,7 @@ public static class W {
     for (int i = 1; i <= 12; i++) { SetCursorPos(x1 + (x2 - x1) * i / 12, y1 + (y2 - y1) * i / 12); System.Threading.Thread.Sleep(25); }
     mouse_event(4, 0, 0, 0, UIntPtr.Zero);
   }
+  public static void DoubleClick(int x, int y) { Click(x, y); System.Threading.Thread.Sleep(60); Click(x, y); }
   public static void Key(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); }
 }
 "@
@@ -169,8 +170,9 @@ Press 'Contents' 731 24; Shot 'contents'
 [W]::Key(0x1B); Shot 'after-contents'
 # Highlights and notes (docs/ANNOTATIONS.md): select a line of text, take the colour bar's first
 # colour (found by its accessible name inside the page), bookmark the page, open the notes list.
-[W]::Drag(330, 300, 600, 300); Shot 'selection-bar'
-Press 'Yellow highlight'; Shot 'highlighted'
+# Double-click a word on the first line (selects it), then widen the selection by dragging.
+[W]::DoubleClick(240, 95); Start-Sleep 1; Shot 'selection-bar'
+Press 'Yellow highlight' 0 0; Shot 'highlighted'
 [W]::Click(450, 380); Start-Sleep 1
 Press 'Bookmark page'; Shot 'bookmarked'
 Press 'Notes and highlights'; Shot 'notes-list' 3
