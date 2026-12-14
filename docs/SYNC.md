@@ -34,9 +34,10 @@ Sign-ins to Dropbox, OneDrive or Google Drive inside the app may follow later.
   device's name. It's always later than everything the device has seen, even when the device's
   clock is wrong.
 - **The newest change wins**, the same way on every device, whatever order the files arrive in.
-  Reading a file twice changes nothing. One exception keeps your own edit: if a change from
-  another device arrives that was made without knowing about an edit you haven't sent yet, your
-  edit is kept and stamped again, so it wins everywhere.
+  Reading a file twice changes nothing. This holds for edits not sent yet too: a place reached
+  offline at 10:00 doesn't beat one reached on another device at 11:00 just because it syncs
+  later. (Until 2026-12-14 a device's unsent edit won; the many-device random test in
+  `core/tests/sync_edge_cases.rs` showed that an older delete could wipe a newer note.)
 - **Files are checked.** Each ends with a checksum, so a file still downloading or cut short is
   noticed and read again on a later sync. The checksum is also part of the file's name, so a
   name never comes back with different content.

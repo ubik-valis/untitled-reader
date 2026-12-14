@@ -304,7 +304,6 @@ fn every_device_ends_with_the_same_values() {
 #[test]
 fn the_simulator_catches_planted_mistakes() {
     let planted = [
-        ("keep a local edit without a new stamp", Bugs { keep_local_without_new_stamp: true, ..Bugs::default() }),
         ("forget changes when a write fails", Bugs { forget_changes_when_write_fails: true, ..Bugs::default() }),
         ("delete old files before the summary is written", Bugs { delete_before_summary: true, ..Bugs::default() }),
         ("accept files that are cut short", Bugs { accept_incomplete_files: true, ..Bugs::default() }),

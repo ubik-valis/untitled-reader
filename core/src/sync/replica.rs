@@ -61,7 +61,6 @@ impl From<StoreError> for SyncError {
 #[cfg(test)]
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Bugs {
-    pub keep_local_without_new_stamp: bool,
     pub forget_changes_when_write_fails: bool,
     pub delete_before_summary: bool,
     pub accept_incomplete_files: bool,
@@ -170,11 +169,11 @@ impl Replica {
     }
 
     /// Read what the other devices wrote, then write this device's new changes.
-    pub fn sync(&mut self, store: &dyn Store, now: u64) -> Result<Report, SyncError> {
+    pub fn sync(&mut self, store: &dyn Store, _now: u64) -> Result<Report, SyncError> {
         self.check_library(store)?;
         let mut report = Report::default();
         self.listed_self = false;
-        self.pull(store, now, &mut report)?;
+        self.pull(store, &mut report)?;
         let listed_self = self.listed_self;
         report.written = self.push(store)?;
         if !listed_self && self.joined {
@@ -204,7 +203,7 @@ impl Replica {
         }
     }
 
-    fn pull(&mut self, store: &dyn Store, now: u64, report: &mut Report) -> Result<(), SyncError> {
+    fn pull(&mut self, store: &dyn Store, report: &mut Report) -> Result<(), SyncError> {
         for device in store.list(DEVICES)? {
             if !valid_device(&device) {
                 continue;
@@ -235,7 +234,7 @@ impl Replica {
                 match segment::parse(&bytes) {
                     Ok(seg) if seg.device == device => {
                         for c in seg.changes {
-                            self.apply(c, now);
+                            self.apply(c);
                         }
                         self.seen.insert(path);
                         report.read += 1;
@@ -258,10 +257,11 @@ impl Replica {
         Ok(())
     }
 
-    /// The newest change wins. One exception keeps a device's own unsent edit: if the incoming
-    /// change was made without knowing it, the edit is kept and stamped anew, so that it also
-    /// wins on every other device once written.
-    fn apply(&mut self, incoming: Change, now: u64) {
+    /// The newest change wins, also over this device's own unsent edit: an edit made offline at
+    /// 10:00 must not beat one made on another device at 11:00 just because it syncs later.
+    /// (Wrong clocks are handled by the stamps: a device always stamps later than anything it
+    /// has seen.)
+    fn apply(&mut self, incoming: Change) {
         self.clock.observe(&incoming.hlc);
         let Some(local) = self.entries.get_mut(&incoming.key) else {
             self.entries.insert(incoming.key.clone(), Entry { change: incoming, pending: false, imported: false });
@@ -270,17 +270,7 @@ impl Replica {
         if order(&incoming) <= order(&local.change) {
             return;
         }
-        let knew_local = incoming.base.as_ref().is_some_and(|b| *b >= local.change.hlc);
-        if local.pending && !knew_local && !local.imported {
-            #[cfg(test)]
-            if self.bugs.keep_local_without_new_stamp {
-                return;
-            }
-            local.change.base = Some(incoming.hlc.clone());
-            local.change.hlc = self.clock.tick(now);
-        } else {
-            *local = Entry { change: incoming, pending: false, imported: false };
-        }
+        *local = Entry { change: incoming, pending: false, imported: false };
     }
 
     fn push(&mut self, store: &dyn Store) -> Result<usize, SyncError> {
@@ -357,7 +347,7 @@ impl Replica {
 
     /// Replace this device's own files by one summary file, once it has at least `min_files`.
     /// Old files are deleted only after the summary is written. Returns the number deleted.
-    pub fn compact(&mut self, store: &dyn Store, now: u64, min_files: usize) -> Result<usize, SyncError> {
+    pub fn compact(&mut self, store: &dyn Store, _now: u64, min_files: usize) -> Result<usize, SyncError> {
         self.check_library(store)?;
         let dir = format!("{DEVICES}/{}", self.device);
         let names: Vec<String> = store.list(&dir)?.into_iter().filter(|n| is_segment_name(n)).collect();
@@ -379,7 +369,7 @@ impl Replica {
                     Ok(bytes) => match segment::parse(&bytes) {
                         Ok(seg) if seg.device == self.device => {
                             for c in seg.changes {
-                                self.apply(c, now);
+                                self.apply(c);
                             }
                         }
                         Err(ParseError::Newer(_)) => continue,
