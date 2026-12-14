@@ -27,6 +27,7 @@ import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
+import com.ubik.reader.core.Core
 import java.io.File
 
 /**
@@ -56,6 +57,7 @@ class LibraryActivity : Activity(), Sync.Listener {
         val reading get() = opened > 0 && !finished
     }
 
+    /** [cover]: where the small cover picture is kept (made once from the book), or null when it has none. */
     private data class Info(val title: String, val authors: String, val cover: String?)
 
     private lateinit var look: Look
@@ -475,10 +477,16 @@ class LibraryActivity : Activity(), Sync.Listener {
 
     // ---- Books ----
 
-    /** Title, authors and cover of each book, by file name, size and date, so each book is opened only once. */
+    /**
+     * Title, authors and cover of each book. The core keeps them between launches (shelf.rs), by
+     * path, size and date, so a big library shows without opening every book again.
+     */
     private fun infoOf(f: File): Info = infos.getOrPut("${f.name}|${f.length()}|${f.lastModified()}") {
-        val own = runCatching { Book.open(f.path).use { Info(it.title.trim(), it.authors.joinToString(", "), it.cover) } }
-            .getOrDefault(Info("", "", null))
+        val own = runCatching {
+            val j = org.json.JSONObject(Core.shelfInfo(java.io.File(cacheDir, "shelf").path, f.path) ?: "{}")
+            val authors = j.optJSONArray("authors")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
+            Info(j.optString("title").trim(), authors.joinToString(", "), j.optString("thumb").takeIf { j.optBoolean("cover") && it.isNotEmpty() })
+        }.getOrDefault(Info("", "", null))
         if (own.title.isEmpty()) own.copy(title = f.nameWithoutExtension) else own
     }
 
@@ -550,8 +558,8 @@ class LibraryActivity : Activity(), Sync.Listener {
 
     private fun tintFrom(e: Entry, g: GlassBackground) {
         g.blobColor = Covers.cached(e.key)?.let(Covers::averageColor) ?: Covers.plainColor(e.title)
-        val href = e.cover ?: return
-        Covers.load(e.key, e.file.path, href, dp(COVER_WIDTH) * 2) { b -> if (b != null) g.blobColor = Covers.averageColor(b) }
+        val thumb = e.cover ?: return
+        Covers.load(e.key, e.file.path, thumb, dp(COVER_WIDTH) * 2) { b -> if (b != null) g.blobColor = Covers.averageColor(b) }
     }
 
     /** As many columns of covers as fit (each at least [COVER_WIDTH] dp, 18 dp apart), at least two. */
@@ -577,8 +585,8 @@ class LibraryActivity : Activity(), Sync.Listener {
     private fun coverOf(e: Entry): CoverView {
         val v = CoverView(this, e.title, look.dark)
         v.bitmap = Covers.cached(e.key)
-        val href = e.cover
-        if (v.bitmap == null && href != null) Covers.load(e.key, e.file.path, href, dp(COVER_WIDTH) * 2) { b -> v.bitmap = b }
+        val thumb = e.cover
+        if (v.bitmap == null && thumb != null) Covers.load(e.key, e.file.path, thumb, dp(COVER_WIDTH) * 2) { b -> v.bitmap = b }
         return v
     }
 

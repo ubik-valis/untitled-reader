@@ -329,27 +329,46 @@ pub fn book_info(path: &Path) -> BookInfo {
     if let Some(known) = INFO.with(|t| t.borrow().get(&key).cloned()) {
         return known;
     }
-    let book = path.to_str().and_then(|p| Book::open_path(p, crate::ORIGIN).ok());
-    let own = book.as_ref().map(|b| b.meta.title.trim().to_string()).unwrap_or_default();
-    let title = if own.is_empty() { path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default() } else { own };
-    let cover = book.as_ref().and_then(load_cover);
-    let tint = cover.as_ref().map(|(_, t)| *t).unwrap_or_else(|| {
+    // Kept between launches by the core (shelf.rs): a big library shows without opening books.
+    let cache = shelf_cache();
+    let found = reader_core::shelf::info(&cache, path);
+    let thumb = reader_core::shelf::thumb_path(&cache, path);
+    let cover = thumb.as_deref().and_then(kept_cover).or_else(|| {
+        let pixbuf = found.cover.then(|| path.to_str().and_then(|p| Book::open_path(p, crate::ORIGIN).ok())).flatten().as_ref().and_then(load_cover)?;
+        if let Some(t) = &thumb {
+            let _ = std::fs::create_dir_all(t.parent().unwrap_or(Path::new(".")));
+            let _ = pixbuf.savev(t, "png", &[]);
+        }
+        Some(pixbuf)
+    });
+    let title = found.title.clone();
+    let tint = cover.as_ref().map(average).unwrap_or_else(|| {
         look::parse_hex(look::PLAIN_COVERS[look::plain_cover(&title)]).map_or((0, 0, 0), |(r, g, b, _)| (r, g, b))
     });
     let info = BookInfo {
         title,
-        identifier: book.as_ref().map(|b| b.meta.identifier.clone()).unwrap_or_default(),
-        authors: book.as_ref().map(|b| b.meta.authors.join(", ")).unwrap_or_default(),
-        cover: cover.map(|(t, _)| t),
+        identifier: found.identifier,
+        authors: found.authors.join(", "),
+        cover: cover.map(|p| gdk::Texture::for_pixbuf(&p)),
         tint,
     };
     INFO.with(|t| t.borrow_mut().insert(key, info.clone()));
     info
 }
 
+/// The core's book details and cover pictures: `~/.cache/untitled-reader/shelf`.
+fn shelf_cache() -> std::path::PathBuf {
+    glib::user_cache_dir().join("untitled-reader").join("shelf")
+}
+
+/// A cover picture made on an earlier launch.
+fn kept_cover(thumb: &Path) -> Option<gdk_pixbuf::Pixbuf> {
+    gdk_pixbuf::Pixbuf::from_file(thumb).ok()
+}
+
 /// The book's cover (`cover` in the book info, its bytes from the core), cut to 2:3 at twice
-/// the grid's size, and its average colour.
-fn load_cover(book: &Book) -> Option<(gdk::Texture, (u8, u8, u8))> {
+/// the grid's size.
+fn load_cover(book: &Book) -> Option<gdk_pixbuf::Pixbuf> {
     let path = book.meta.cover.as_ref()?;
     let (bytes, _) = book.resource(path).ok()?;
     let stream = gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(bytes));
@@ -363,9 +382,7 @@ fn load_cover(book: &Book) -> Option<(gdk::Texture, (u8, u8, u8))> {
     // Keep the middle at 2:3.
     let (cw, ch) = if fw * 3 > fh * 2 { (fh * 2 / 3, fh) } else { (fw, fw * 3 / 2) };
     let cut = full.new_subpixbuf((fw - cw.max(1)) / 2, (fh - ch.max(1)) / 2, cw.max(1), ch.max(1));
-    let pixbuf = cut.scale_simple(w, h, gdk_pixbuf::InterpType::Bilinear)?;
-    let tint = average(&pixbuf);
-    Some((gdk::Texture::for_pixbuf(&pixbuf), tint))
+    cut.scale_simple(w, h, gdk_pixbuf::InterpType::Bilinear)
 }
 
 fn average(pixbuf: &gdk_pixbuf::Pixbuf) -> (u8, u8, u8) {

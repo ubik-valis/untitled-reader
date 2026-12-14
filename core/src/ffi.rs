@@ -210,7 +210,20 @@ pub unsafe extern "C" fn rc_update_check(text: *const u8, len: usize, sig: *cons
     })
 }
 
-/// Whether this build can update itself (a signing key is built in).
+/// The library's details for a book file, kept in the app's cache folder so later launches
+/// don't open the book: `{"title","authors":[…],"identifier","language","cover":bool,
+/// "ok":bool,"thumb":"<where to keep its cover picture>"}`. Free with `rc_string_free`.
+///
+/// # Safety
+/// Both are null or valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_shelf_info(cache_dir: *const c_char, path: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || match (unsafe { str_in(cache_dir) }, unsafe { str_in(path) }) {
+        (Some(c), Some(p)) => string_out(crate::shelf::info_json(std::path::Path::new(c), std::path::Path::new(p))),
+        _ => ptr::null_mut(),
+    })
+}
+
 /// This device's reading speed (crate::pace), for the app to keep: free with `rc_string_free`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rc_pace_get() -> *mut c_char {
@@ -226,6 +239,7 @@ pub unsafe extern "C" fn rc_pace_set(pace: *const c_char) {
     guard((), || crate::pace::set(unsafe { str_in(pace) }.unwrap_or("")))
 }
 
+/// Whether this build can update itself (a signing key is built in).
 #[unsafe(no_mangle)]
 pub extern "C" fn rc_update_enabled() -> bool {
     guard(false, || crate::update::key().is_some())

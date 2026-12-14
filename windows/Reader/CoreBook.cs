@@ -30,6 +30,8 @@ internal static partial class Native
     internal static partial double TotalProgression(IntPtr book, uint spineIndex, double progression);
     [LibraryImport(Lib, EntryPoint = "rc_book_status_json")]
     internal static partial IntPtr StatusJson(IntPtr book, uint spineIndex, long page, long pages, double progression);
+    [LibraryImport(Lib, EntryPoint = "rc_shelf_info", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr ShelfInfo(string cacheDir, string path);
     [LibraryImport(Lib, EntryPoint = "rc_pace_get")]
     internal static partial IntPtr PaceGet();
     [LibraryImport(Lib, EntryPoint = "rc_pace_set", StringMarshalling = StringMarshalling.Utf8)]
@@ -43,6 +45,9 @@ internal static partial class Native
 }
 
 public sealed record TocEntry(string Title, string Href, int Depth);
+
+/// <summary>A book's library details (CoreBook.Shelf). Thumb: where to keep its cover picture.</summary>
+public sealed record ShelfInfo(string Title, IReadOnlyList<string> Authors, string Identifier, bool Cover, bool Ok, string Thumb);
 
 /// <summary>One open book. Dispose it to free the core's memory.</summary>
 public sealed class CoreBook : IDisposable
@@ -123,6 +128,33 @@ public sealed class CoreBook : IDisposable
         Native.TotalProgression(handle, (uint)Math.Max(0, spine), progression);
 
     /// <summary>The chapter's title and the status line ("Page 4 of 54 · 27%"), from the core.</summary>
+    /// <summary>The library's details for a book file, kept in <paramref name="cacheDir"/> so later
+    /// launches don't open the book (core shelf.rs). Never throws: an unreadable book has its file
+    /// name as title and Ok false.</summary>
+    public static ShelfInfo Shelf(string cacheDir, string path)
+    {
+        var p = Native.ShelfInfo(cacheDir, path);
+        string json;
+        try { json = p == IntPtr.Zero ? "{}" : Marshal.PtrToStringUTF8(p) ?? "{}"; }
+        finally { if (p != IntPtr.Zero) Native.StringFree(p); }
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            string Str(string name) => r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() ?? "" : "";
+            bool Flag(string name) => r.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+            var authors = r.TryGetProperty("authors", out var a) && a.ValueKind == JsonValueKind.Array
+                ? a.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList()
+                : [];
+            var title = Str("title");
+            return new ShelfInfo(title.Length > 0 ? title : Path.GetFileNameWithoutExtension(path), authors, Str("identifier"), Flag("cover"), Flag("ok"), Str("thumb"));
+        }
+        catch (JsonException)
+        {
+            return new ShelfInfo(Path.GetFileNameWithoutExtension(path), [], "", false, false, "");
+        }
+    }
+
     /// <summary>This device's reading speed for "time left", learnt by the core from page turns;
     /// kept in the state file between launches, never sent anywhere.</summary>
     public static string Pace

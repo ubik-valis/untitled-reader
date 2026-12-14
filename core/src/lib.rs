@@ -16,6 +16,7 @@ pub mod ffi_sync;
 mod jni;
 pub mod json;
 pub mod pace;
+pub mod shelf;
 pub mod make_epub;
 pub mod reading;
 pub mod style;

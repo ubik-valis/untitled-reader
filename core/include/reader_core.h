@@ -55,6 +55,10 @@ char *rc_update_check(const uint8_t *text, size_t len, const char *sig, const ch
 /* Whether this build can update itself (a signing key is built in). */
 bool rc_update_enabled(void);
 
+/* The library's details for a book file, kept in cache_dir so later launches don't open the book:
+   {"title","authors":[...],"identifier","language","cover":bool,"ok":bool,"thumb":"<where to keep
+   its cover picture>"}. Free with rc_string_free. */
+char *rc_shelf_info(const char *cache_dir, const char *path);
 /* Time left: this device's reading speed ("wpm|turns"), learnt from page turns while the
    status line is asked for. Keep it between launches: rc_pace_get (free with rc_string_free)
    when the reader closes, rc_pace_set at launch. Never sent anywhere. */

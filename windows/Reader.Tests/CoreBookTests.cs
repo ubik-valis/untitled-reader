@@ -103,6 +103,31 @@ public class CoreBookTests
     }
 
     [Fact]
+    public void LibraryDetailsAreKeptBetweenLaunches()
+    {
+        var cache = Path.Combine(Path.GetTempPath(), "ur-shelf-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var book = CoreBook.Open(Sample);
+            var info = CoreBook.Shelf(cache, Sample);
+            Assert.True(info.Ok);
+            Assert.Equal(book.Title.Trim(), info.Title);
+            Assert.EndsWith(".png", info.Thumb);
+            Assert.Single(Directory.GetFiles(Path.Combine(cache, "info")));
+            Assert.Equal(info.Title, CoreBook.Shelf(cache, Sample).Title);
+            var broken = Path.Combine(cache, "Not A Book.epub");
+            File.WriteAllText(broken, "not a zip");
+            var bad = CoreBook.Shelf(cache, broken);
+            Assert.False(bad.Ok);
+            Assert.Equal("Not A Book", bad.Title);
+        }
+        finally
+        {
+            if (Directory.Exists(cache)) Directory.Delete(cache, recursive: true);
+        }
+    }
+
+    [Fact]
     public void StatusLineAndThemesComeFromTheCore()
     {
         using var book = CoreBook.Open(Sample);

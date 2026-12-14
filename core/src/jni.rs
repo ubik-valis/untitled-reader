@@ -296,6 +296,15 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncJoinLibrary(_: 
     })
 }
 
+/// The library's details for a book file, kept in the app's cache (crate::shelf).
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_shelfInfo(env: *mut JNIEnv, _: jclass, cache_dir: jstring, path: jstring) -> jstring {
+    guard(ptr::null_mut(), || match (unsafe { get_string(env, cache_dir) }, unsafe { get_string(env, path) }) {
+        (Some(c), Some(p)) => unsafe { new_string(env, &crate::shelf::info_json(std::path::Path::new(&c), std::path::Path::new(&p))) },
+        _ => ptr::null_mut(),
+    })
+}
+
 /// Time left: this device's reading speed (crate::pace), for the app to keep, and back.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_paceGet(env: *mut JNIEnv, _: jclass) -> jstring {

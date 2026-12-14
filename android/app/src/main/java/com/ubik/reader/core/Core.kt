@@ -65,6 +65,9 @@ object Core {
     /** The position key for a book: its own identifier, else its file name. */
     external fun syncBookKey(identifier: String, fileName: String): String?
 
+    /** The library's details for a book file, kept in [cacheDir]: title, authors, identifier, cover, thumb. */
+    external fun shelfInfo(cacheDir: String, path: String): String?
+
     /** This device's reading speed for "time left" ("wpm|turns"), learnt from page turns. Kept in the app's preferences; never sent. */
     external fun paceGet(): String?
     external fun paceSet(pace: String)

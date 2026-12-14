@@ -51,19 +51,35 @@ object Covers {
     /** Whether the book is known to have no usable cover picture. */
     fun isMissing(key: String) = synchronized(missing) { key in missing }
 
-    /** Decodes the cover at [href] inside the book at [path], about [width] pixels wide; [done] runs on the main thread. */
-    fun load(key: String, path: String, href: String, width: Int, done: (Bitmap?) -> Unit) {
+    /**
+     * The cover of the book at [path], about [width] pixels wide; [done] runs on the main thread.
+     * Read from [thumb] when an earlier launch made it, otherwise from the book, then kept there.
+     */
+    fun load(key: String, path: String, thumb: String, width: Int, done: (Bitmap?) -> Unit) {
         cache.get(key)?.let { return done(it) }
         if (isMissing(key)) return done(null)
         worker.execute {
-            val bitmap = runCatching { decode(path, href, width) }.getOrNull()
+            val bitmap = runCatching { kept(thumb) ?: decode(path, width)?.also { keep(it, thumb) } }.getOrNull()
             if (bitmap != null) cache.put(key, bitmap) else synchronized(missing) { missing += key }
             main.post { done(bitmap) }
         }
     }
 
-    private fun decode(path: String, href: String, width: Int): Bitmap? {
-        val bytes = Book.open(path).use { it.resource(href)?.first } ?: return null
+    private fun kept(thumb: String): Bitmap? = java.io.File(thumb).takeIf { it.isFile }?.let { BitmapFactory.decodeFile(it.path) }
+
+    /** Kept small (the size it is shown at), written to a new file and then moved, so it is never half written. */
+    private fun keep(bitmap: Bitmap, thumb: String) {
+        val file = java.io.File(thumb)
+        file.parentFile?.mkdirs()
+        val tmp = java.io.File(file.path + ".tmp")
+        runCatching {
+            tmp.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            if (!tmp.renameTo(file)) tmp.delete()
+        }.onFailure { tmp.delete() }
+    }
+
+    private fun decode(path: String, width: Int): Bitmap? {
+        val bytes = Book.open(path).use { b -> b.cover?.let { b.resource(it)?.first } } ?: return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null

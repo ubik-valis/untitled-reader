@@ -673,19 +673,85 @@ public sealed class MainWindow : Window
         });
     }
 
+    /// <summary>The core keeps book details and the app small cover pictures between launches,
+    /// so a big library shows without opening every book again.</summary>
+    private static string ShelfCache => Path.Combine(Folder, "Cache", "Shelf");
+
     private static Meta ReadMeta(string path)
     {
         try
         {
-            using var b = CoreBook.Open(path);
+            var info = CoreBook.Shelf(ShelfCache, path);
             byte[]? cover = null;
             var mime = "";
-            if (b.Cover is not null && b.Resource("/" + b.Cover) is { } found) { cover = found.Bytes; mime = found.Mime; }
-            return new Meta(b.Title.Trim(), string.Join(", ", b.Authors), b.Identifier, cover, mime);
+            if (info.Thumb.Length > 0 && File.Exists(info.Thumb))
+            {
+                cover = File.ReadAllBytes(info.Thumb);
+                mime = "image/png";
+            }
+            else if (info.Cover)
+            {
+                using var b = CoreBook.Open(path);
+                if (b.Cover is not null && b.Resource("/" + b.Cover) is { } found)
+                {
+                    cover = found.Bytes;
+                    mime = found.Mime;
+                    if (info.Thumb.Length > 0 && !mime.StartsWith("image/svg", StringComparison.OrdinalIgnoreCase) && Thumbnail(cover) is { } small)
+                    {
+                        try
+                        {
+                            Directory.CreateDirectory(Path.GetDirectoryName(info.Thumb)!);
+                            File.WriteAllBytes(info.Thumb, small);
+                        }
+                        catch (IOException) { }
+                        catch (UnauthorizedAccessException) { }
+                    }
+                }
+            }
+            return new Meta(info.Title, string.Join(", ", info.Authors), info.Identifier, cover, mime);
         }
         catch
         {
             return new Meta("", "", "", null, "");
+        }
+    }
+
+    /// <summary>A cover picture made small (PNG, 264 px wide, as the library shows it), or null.
+    /// Runs on a background thread.</summary>
+    private static byte[]? Thumbnail(byte[] picture)
+    {
+        try
+        {
+            using var input = new InMemoryRandomAccessStream();
+            using (var writer = new DataWriter(input.GetOutputStreamAt(0)))
+            {
+                writer.WriteBytes(picture);
+                writer.StoreAsync().AsTask().GetAwaiter().GetResult();
+                writer.DetachStream();
+            }
+            input.Seek(0);
+            var decoder = Windows.Graphics.Imaging.BitmapDecoder.CreateAsync(input).AsTask().GetAwaiter().GetResult();
+            if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0) return null;
+            var width = Math.Min(264u, decoder.PixelWidth);
+            var height = Math.Max(1u, (uint)((ulong)decoder.PixelHeight * width / decoder.PixelWidth));
+            var transform = new Windows.Graphics.Imaging.BitmapTransform { ScaledWidth = width, ScaledHeight = height, InterpolationMode = Windows.Graphics.Imaging.BitmapInterpolationMode.Fant };
+            using var pixels = decoder.GetSoftwareBitmapAsync(Windows.Graphics.Imaging.BitmapPixelFormat.Bgra8, Windows.Graphics.Imaging.BitmapAlphaMode.Premultiplied,
+                transform, Windows.Graphics.Imaging.ExifOrientationMode.RespectExifOrientation, Windows.Graphics.Imaging.ColorManagementMode.DoNotColorManage).AsTask().GetAwaiter().GetResult();
+            using var output = new InMemoryRandomAccessStream();
+            var encoder = Windows.Graphics.Imaging.BitmapEncoder.CreateAsync(Windows.Graphics.Imaging.BitmapEncoder.PngEncoderId, output).AsTask().GetAwaiter().GetResult();
+            encoder.SetSoftwareBitmap(pixels);
+            encoder.FlushAsync().AsTask().GetAwaiter().GetResult();
+            var bytes = new byte[output.Size];
+            using (var reader = new DataReader(output.GetInputStreamAt(0)))
+            {
+                reader.LoadAsync((uint)output.Size).AsTask().GetAwaiter().GetResult();
+                reader.ReadBytes(bytes);
+            }
+            return bytes;
+        }
+        catch
+        {
+            return null;
         }
     }
 
