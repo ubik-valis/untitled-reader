@@ -15,6 +15,8 @@ pub struct Message {
     pub text: Option<String>,
     /// "panel": the note editor or notes list opened (`true`) or closed.
     pub open: Option<bool>,
+    /// "boundary": the page already turned into the neighbouring chapter itself.
+    pub swapped: Option<bool>,
 }
 
 impl Message {
@@ -51,6 +53,7 @@ impl Message {
                         "progression" => m.progression = v.parse().ok(),
                         "spine" => m.spine = v.parse().ok(),
                         "open" => m.open = v.parse().ok(),
+                        "swapped" => m.swapped = v.parse().ok(),
                         _ => {}
                     }
                 }

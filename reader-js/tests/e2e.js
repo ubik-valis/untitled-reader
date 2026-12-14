@@ -115,7 +115,8 @@
     ok(Math.abs(mid.progression - 0.5) < 0.2, 'goTo(0.5) lands mid-chapter', mid.progression);
     window.reader.goTo(1);
     window.reader.next();
-    ok(last('boundary').dir === 'next', 'past the last page asks for the next chapter');
+    ok(last('boundary').dir === 'next', 'past the last page moves to the next chapter');
+    if (last('boundary').swapped) { await wait(400); window.reader.prev(); } // back into chapter one
     window.reader.goTo(0);
 
     // Footnote in the same file.
@@ -185,6 +186,27 @@
     for (var k = 0; k < 100; k++) { window.reader.next(); window.reader.prev(); }
     var per = (performance.now() - t0) / 200;
     ok(per < 8, 'a page turn takes under 8 ms', per.toFixed(2) + ' ms');
+
+    // Past the chapter's last page the next chapter comes in place: no reload, no blank page.
+    window.reader.goTo(0.9999);
+    await wait(400); // the neighbours are read ahead
+    window.__e2eSamePage = true;
+    msgs.length = 0;
+    var t1 = performance.now();
+    window.reader.next();
+    var swapMs = performance.now() - t1;
+    ok(/ch2\.xhtml$/.test(location.pathname), 'the next chapter comes in at the chapter end', location.pathname);
+    ok(window.__e2eSamePage === true, 'the page was not reloaded for it');
+    var types = msgs.map(function (m) { return m.type + (m.swapped ? '+swapped' : ''); }).join(',');
+    ok(/boundary\+swapped.*ready/.test(types), 'the app hears the swap, then ready', types);
+    ok(document.getElementById('top') && !document.getElementById('hl'), 'only chapter two\'s text is shown');
+    ok(state().page === 0, 'chapter two starts at its first page', JSON.stringify(state()));
+    ok(swapMs < 50, 'the chapter swap takes under 50 ms', swapMs.toFixed(1) + ' ms');
+    await wait(400);
+    window.reader.prev();
+    var st2 = state();
+    ok(/ch1\.xhtml$/.test(location.pathname) && st2.page === st2.pages - 1, 'turning back returns to chapter one\'s last page', location.pathname + ' ' + JSON.stringify(st2));
+    ok(document.getElementById('hl') && !document.getElementById('top'), 'chapter one\'s text is back');
   }
 
   function finish() {

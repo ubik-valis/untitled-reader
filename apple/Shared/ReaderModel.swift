@@ -125,7 +125,11 @@ final class ReaderModel {
                 log.info("first page after \(ms, format: .fixed(precision: 1), privacy: .public) ms")
             }
         case "boundary":
-            if m.dir == "next" {
+            if m.swapped == true {
+                // The page turned into the neighbouring chapter itself; "ready" follows.
+                let s = spine + (m.dir == "next" ? 1 : -1)
+                if book.info.spine.indices.contains(s) { spine = s; movedThere = true }
+            } else if m.dir == "next" {
                 if spine + 1 < book.info.spine.count { load(spine: spine + 1, fragment: "rp=0") }
             } else if spine > 0 {
                 load(spine: spine - 1, fragment: "rp=end")

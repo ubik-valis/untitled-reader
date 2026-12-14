@@ -112,7 +112,14 @@ fn with_language(text: &str, lang: Option<&str>) -> String {
 /// the web view hyphenate).
 /// `settings_version` goes into the settings link, so a web view never shows a chapter with
 /// settings it cached before they changed.
+#[cfg(test)]
 pub fn chapter(text: &str, origin: &str, lang: Option<&str>, settings_version: u64) -> String {
+    chapter_with(text, origin, lang, settings_version, None, None)
+}
+
+/// As `chapter`, naming the chapters before and after this one in the reading order (paths
+/// from the book's root), so the page can turn into them without reloading.
+pub fn chapter_with(text: &str, origin: &str, lang: Option<&str>, settings_version: u64, prev: Option<&str>, next: Option<&str>) -> String {
     let text = strip_scripts(text);
     // Scripts only from the reader's own folder; nothing from the internet, no plugins,
     // no frames; script may only read the book itself (footnotes in another file).
@@ -121,12 +128,18 @@ pub fn chapter(text: &str, origin: &str, lang: Option<&str>, settings_version: u
          img-src 'self' data:; font-src 'self' data:; media-src 'self'; connect-src 'self'; \
          object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
     );
-    let head = format!(
+    let mut head = format!(
         "<meta http-equiv=\"Content-Security-Policy\" content=\"{}\"/>\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"/>\
          <link rel=\"stylesheet\" href=\"/__reader/reader.css\"/>",
         escape_attr(&policy)
     );
+    for (name, path) in [("reader-prev", prev), ("reader-next", next)] {
+        if let Some(path) = path {
+            let url: String = path.split('/').map(percent_path).collect::<Vec<_>>().join("/");
+            head.push_str(&format!("<meta name=\"{name}\" content=\"/{}\"/>", escape_attr(&url)));
+        }
+    }
     // The settings and the script come last in <head>, so their rules come after the book's.
     let tail = format!(
         "<link rel=\"stylesheet\" href=\"/__reader/settings.css?v={settings_version}\"/>\
@@ -165,6 +178,19 @@ pub fn chapter(text: &str, origin: &str, lang: Option<&str>, settings_version: u
                 out.push_str(&text);
             }
         },
+    }
+    out
+}
+
+/// A path segment for a URL: letters, digits and a few safe signs stay, the rest is %-encoded.
+fn percent_path(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
     }
     out
 }
@@ -222,5 +248,14 @@ evil()</script ></body></html>"#;
         let out = chapter(page, ORIGIN, None, 0);
         assert!(!out.contains("bad()"));
         assert!(out.contains("data-x=\"a>b\""));
+    }
+
+    #[test]
+    fn chapters_name_their_neighbours_for_turning_without_reloading() {
+        let out = chapter_with("<html><head></head><body/></html>", ORIGIN, None, 0, Some("OEBPS/a b.xhtml"), Some("OEBPS/\"x\".xhtml"));
+        assert!(out.contains(r#"<meta name="reader-prev" content="/OEBPS/a%20b.xhtml"/>"#), "{out}");
+        assert!(out.contains(r#"<meta name="reader-next" content="/OEBPS/%22x%22.xhtml"/>"#), "{out}");
+        let first = chapter_with("<html><head></head><body/></html>", ORIGIN, None, 0, None, Some("n.xhtml"));
+        assert!(!first.contains("reader-prev") && first.contains("reader-next"));
     }
 }

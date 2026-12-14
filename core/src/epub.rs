@@ -67,7 +67,7 @@ pub struct Book {
     /// to the reader's own files.
     origin: String,
     settings: RwLock<Settings>,
-    /// Goes up with every settings change; see `rewrite::chapter`.
+    /// Goes up with every settings change; see `rewrite::chapter_with`.
     settings_version: std::sync::atomic::AtomicU64,
 }
 
@@ -272,7 +272,11 @@ impl Book {
         if mime == "application/xhtml+xml" || mime == "text/html" {
             let text = String::from_utf8_lossy(&bytes);
             let lang = if self.meta.language.is_empty() { None } else { Some(self.meta.language.as_str()) };
-            return Ok((rewrite::chapter(&text, &self.origin, lang, self.settings_version.load(std::sync::atomic::Ordering::Relaxed)).into_bytes(), mime));
+            let at = self.meta.spine.iter().position(|s| s.href == path);
+            let prev = at.and_then(|i| i.checked_sub(1)).map(|i| self.meta.spine[i].href.as_str());
+            let next = at.and_then(|i| self.meta.spine.get(i + 1)).map(|s| s.href.as_str());
+            let version = self.settings_version.load(std::sync::atomic::Ordering::Relaxed);
+            return Ok((rewrite::chapter_with(&text, &self.origin, lang, version, prev, next).into_bytes(), mime));
         }
         if mime.starts_with("text/") || mime == "image/svg+xml" {
             // Scripts inside SVG pictures are blocked by the policy in each chapter, and SVG

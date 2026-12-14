@@ -706,7 +706,15 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
                 let r = shared.1.borrow();
                 (r.spine, r.book.as_ref().map(|b| b.meta.spine.len()).unwrap_or(0))
             };
-            if m.dir.as_deref() == Some("next") {
+            if m.swapped == Some(true) {
+                // The page turned into the neighbouring chapter itself; "ready" follows.
+                let next = m.dir.as_deref() == Some("next");
+                if (next && spine + 1 < count) || (!next && spine > 0) {
+                    let mut r = shared.1.borrow_mut();
+                    r.spine = if next { spine + 1 } else { spine - 1 };
+                    r.moved_there = true;
+                }
+            } else if m.dir.as_deref() == Some("next") {
                 if spine + 1 < count {
                     load(shared, spine + 1, "rp=0");
                 }

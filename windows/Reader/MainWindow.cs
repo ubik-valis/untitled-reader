@@ -926,7 +926,7 @@ public sealed class MainWindow : Window
     }
 
     private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href,
-        int? spine, string? text, bool? open);
+        int? spine, string? text, bool? open, bool? swapped);
 
     /// <summary>Messages from the page script; see reader-js/reader.js.</summary>
     private async void Handle(string json)
@@ -976,7 +976,13 @@ public sealed class MainWindow : Window
                 }
                 break;
             case "boundary":
-                if (m.dir == "next") { if (spine + 1 < book.Spine.Count) Load(spine + 1, "rp=0"); }
+                if (m.swapped == true)
+                {
+                    // The page turned into the neighbouring chapter itself; "ready" follows.
+                    var s = spine + (m.dir == "next" ? 1 : -1);
+                    if (book is not null && s >= 0 && s < book.Spine.Count) { spine = s; movedThere = true; }
+                }
+                else if (m.dir == "next") { if (spine + 1 < book.Spine.Count) Load(spine + 1, "rp=0"); }
                 else if (spine > 0) Load(spine - 1, "rp=end");
                 break;
             case "menu":

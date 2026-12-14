@@ -241,14 +241,14 @@
     hideBar();
     turned();
     if (page < pages - 1) { show(page + 1); if (!touch) animateTurn(1); }
-    else post({ type: 'boundary', dir: 'next' });
+    else if (!swap('next')) post({ type: 'boundary', dir: 'next' });
   }
 
   function prev() {
     hideBar();
     turned();
     if (page > 0) { show(page - 1); if (!touch) animateTurn(-1); }
-    else post({ type: 'boundary', dir: 'prev' });
+    else if (!swap('prev')) post({ type: 'boundary', dir: 'prev' });
   }
 
   function relayout() {
@@ -284,6 +284,115 @@
     if (window.ResizeObserver) new ResizeObserver(check).observe(document.body || root);
     if (document.fonts && document.fonts.addEventListener) document.fonts.addEventListener('loadingdone', check);
     document.addEventListener('load', check, true); // pictures (load events don't bubble)
+    prefetch('next');
+    prefetch('prev');
+  }
+
+  // ---- Turning into the next or previous chapter without reloading ----
+  // The core names each chapter's neighbours in <meta name="reader-next|prev">. They are read
+  // ahead (one request each, once), and at the chapter's edge the page takes the neighbour's
+  // text and styles in place: no blank page, no new layout of the reader. The app hears
+  // {type:"boundary", dir, swapped:true} and then "ready" for the new chapter.
+  var near = { next: null, prev: null };
+
+  function neighbour(dir) {
+    var m = document.querySelector('meta[name="reader-' + dir + '"]');
+    return m ? m.getAttribute('content') : null;
+  }
+
+  function prefetch(dir) {
+    var url = neighbour(dir);
+    if (!url || !window.fetch || !window.DOMParser || !window.history || !history.replaceState) return;
+    if (near[dir] && near[dir].url === url) return;
+    var entry = { url: url, doc: null };
+    near[dir] = entry;
+    fetch(url).then(function (r) { return r.ok ? r.text() : Promise.reject(); }).then(function (text) {
+      var parser = new DOMParser();
+      var doc = parser.parseFromString(text, 'application/xhtml+xml');
+      if (doc.getElementsByTagName('parsererror').length) doc = parser.parseFromString(text, 'text/html');
+      if (doc.body) entry.doc = doc;
+    }).catch(function () {});
+  }
+
+  function ownStyle(n) {
+    return /\/__reader\//.test(n.getAttribute('href') || '');
+  }
+
+  function swap(dir) {
+    var e = near[dir];
+    if (!e || !e.doc || panel || !document.body) return false;
+    var doc = e.doc, head = document.head, body = document.body;
+    // The address first, so the new text's pictures and styles are found from the new chapter.
+    history.replaceState(null, '', e.url + (dir === 'next' ? '#rp=0' : '#rp=end'));
+
+    // Styles: the book's own change, ours stay. A sheet both chapters use is kept as it is
+    // (no reload, no unstyled moment).
+    var wanted = {};
+    var newSheets = doc.head ? doc.head.querySelectorAll('link[rel~="stylesheet"], style') : [];
+    for (var i = 0; i < newSheets.length; i++) {
+      if (newSheets[i].localName === 'link' && !ownStyle(newSheets[i])) wanted[new URL(newSheets[i].getAttribute('href'), location.href).href] = true;
+    }
+    var have = {};
+    var old = head.querySelectorAll('link[rel~="stylesheet"], style');
+    for (i = 0; i < old.length; i++) {
+      var n = old[i];
+      if (n.localName === 'link' && ownStyle(n)) continue;
+      if (n.localName === 'link' && wanted[n.href]) { have[n.href] = true; continue; }
+      n.parentNode.removeChild(n);
+    }
+    var settings = head.querySelector('link[href*="/__reader/settings.css"]');
+    for (i = 0; i < newSheets.length; i++) {
+      var s2 = newSheets[i];
+      if (s2.localName === 'link' && (ownStyle(s2) || have[new URL(s2.getAttribute('href'), location.href).href])) continue;
+      head.insertBefore(document.importNode(s2, true), settings);
+    }
+    // The new chapter's neighbours.
+    ['prev', 'next'].forEach(function (d) {
+      var mine = head.querySelector('meta[name="reader-' + d + '"]');
+      var theirs = doc.querySelector('meta[name="reader-' + d + '"]');
+      if (mine) mine.parentNode.removeChild(mine);
+      if (theirs) head.appendChild(document.importNode(theirs, true));
+    });
+    if (doc.title) document.title = doc.title;
+    ['lang', 'dir', 'class'].forEach(function (a) {
+      var v = doc.documentElement.getAttribute(a);
+      if (v === null) root.removeAttribute(a); else root.setAttribute(a, v);
+    });
+
+    // The text: everything but the reader's own pieces is replaced.
+    var keep = [];
+    var kids = Array.prototype.slice.call(body.childNodes);
+    for (i = 0; i < kids.length; i++) {
+      var k = kids[i];
+      if (k === marker || k === ribbon || k === backBtn || k === bar || (k.nodeType === 1 && k.hasAttribute('data-r-ui'))) keep.push(k);
+      else body.removeChild(k);
+    }
+    var nb = doc.body;
+    ['class', 'dir', 'lang'].forEach(function (a) {
+      var v = nb.getAttribute(a);
+      if (v === null) body.removeAttribute(a); else body.setAttribute(a, v);
+    });
+    var first = keep[0] || null;
+    var src = nb.childNodes;
+    for (i = 0; i < src.length; i++) {
+      if (src[i].nodeType === 1 && src[i].localName === 'script') continue;
+      body.insertBefore(document.importNode(src[i], true), first);
+    }
+
+    // A new chapter: nothing of the old one's place, marks or way back remains.
+    hideBar();
+    backStack = [];
+    hideBack();
+    bookmarkPages = {};
+    ann.items = [];
+    near = { next: null, prev: null };
+    measure();
+    post({ type: 'boundary', dir: dir, swapped: true });
+    show(dir === 'next' ? 0 : pages - 1, 'ready');
+    if (!touch) animateTurn(dir === 'next' ? 1 : -1);
+    prefetch('next');
+    prefetch('prev');
+    return true;
   }
 
   // Taps: left third back, right third forward (mirrored for right-to-left books), middle: menu.
@@ -375,7 +484,7 @@
 
   // A page turned by a tap, click, key or wheel: the new page slides in a little and fades up.
   function animateTurn(dir) {
-    slideFrom((rtl ? -dir : dir) * Math.min(width * 0.18, 120), 180, true);
+    slideFrom((rtl ? -dir : dir) * Math.min(width * 0.12, 80), 150, false);
   }
 
   var touch = null; // {x, y, t, dx, dragging}
@@ -415,7 +524,7 @@
     var edge = forward ? page >= pages - 1 : page <= 0;
     if (!far || edge) {
       slideFrom(dx, 200, false); // back to where it was
-      if (far && edge) post({ type: 'boundary', dir: forward ? 'next' : 'prev' });
+      if (far && edge && !swap(forward ? 'next' : 'prev')) post({ type: 'boundary', dir: forward ? 'next' : 'prev' });
       return;
     }
     hideBar();

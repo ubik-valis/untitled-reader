@@ -34,6 +34,8 @@ struct PageMessage: Decodable {
     var pages: Int?
     var progression: Double?
     var dir: String?
+    /// "boundary": the page already turned into the neighbouring chapter itself.
+    var swapped: Bool?
     var href: String?
     var ms: Double?
     var spine: Int?

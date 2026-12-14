@@ -392,7 +392,11 @@ class ReaderActivity : Activity(), Sync.Listener {
                     Log.i(TAG, "first page after ${SystemClock.elapsedRealtime() - openedAt} ms")
                 }
             }
-            "boundary" -> if (m.optString("dir") == "next") {
+            "boundary" -> if (m.optBoolean("swapped")) {
+                // The page turned into the neighbouring chapter itself; "ready" follows.
+                val s = spine + if (m.optString("dir") == "next") 1 else -1
+                if (s in book.spine.indices) { spine = s; movedThere = true }
+            } else if (m.optString("dir") == "next") {
                 if (spine + 1 < book.spine.size) load(spine + 1, "rp=0")
             } else if (spine > 0) {
                 load(spine - 1, "rp=end")
