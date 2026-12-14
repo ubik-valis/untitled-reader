@@ -1,0 +1,80 @@
+# Cross-platform end-to-end sync test: one sync folder goes from Windows to Linux to macOS and
+# back to Windows. Each machine runs one step of core/tests/cross_platform.rs on the folder the
+# one before left, so every system reads files the others wrote (docs/SYNC-SCENARIOS.md X1–X6).
+name: Cross-platform sync
+
+on:
+  push:
+    branches: [main]
+    paths: [core/**, .github/workflows/cross-platform.yml]
+  pull_request:
+    paths: [core/**, .github/workflows/cross-platform.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-platform-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows-1:
+    name: 1 Windows starts the library
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Step 1
+        shell: bash
+        run: CROSS_DIR="$RUNNER_TEMP/relay" CROSS_STEP=windows-1 cargo test --manifest-path core/Cargo.toml --test cross_platform -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        with: { name: relay-1, path: "${{ runner.temp }}/relay", include-hidden-files: true }
+
+  linux-2:
+    name: 2 Linux joins
+    needs: windows-1
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/download-artifact@v4
+        with: { name: relay-1, path: "${{ runner.temp }}/relay" }
+      - name: Step 2
+        run: CROSS_DIR="$RUNNER_TEMP/relay" CROSS_STEP=linux-2 cargo test --manifest-path core/Cargo.toml --test cross_platform -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        with: { name: relay-2, path: "${{ runner.temp }}/relay", include-hidden-files: true }
+
+  mac-3:
+    name: 3 Mac joins
+    needs: linux-2
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/download-artifact@v4
+        with: { name: relay-2, path: "${{ runner.temp }}/relay" }
+      - name: Step 3
+        run: CROSS_DIR="$RUNNER_TEMP/relay" CROSS_STEP=mac-3 cargo test --manifest-path core/Cargo.toml --test cross_platform -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        with: { name: relay-3, path: "${{ runner.temp }}/relay", include-hidden-files: true }
+
+  windows-4:
+    name: 4 Windows again
+    needs: mac-3
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable --no-self-update && rustup default stable
+      - uses: actions/download-artifact@v4
+        with: { name: relay-3, path: "${{ runner.temp }}/relay" }
+      - name: Step 4
+        shell: bash
+        run: CROSS_DIR="$RUNNER_TEMP/relay" CROSS_STEP=windows-4 cargo test --manifest-path core/Cargo.toml --test cross_platform -- --ignored --nocapture
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: relay-final, path: "${{ runner.temp }}/relay", include-hidden-files: true }

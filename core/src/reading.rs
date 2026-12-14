@@ -3,7 +3,8 @@
 //! Everything lives in the sync session's key-value store, so it reaches the person's other
 //! devices through their own storage and nowhere else:
 //!
-//! - `time/<device>/<yyyy-mm-dd>/<book>` = `seconds h21:900 h22:600`: seconds read on that day,
+//! - `time/<device>/<yyyy-mm-dd>/<book>` = `seconds h21:900 h22:600` (`<book>` is the same key as
+//!   in `pos/<book>` and may contain `/`): seconds read on that day,
 //!   with seconds per hour of the day. Only that device writes the key, so it never conflicts;
 //!   totals are always summed again. `time/manual/...` holds time added by hand. No session
 //!   start or end times are kept: daily totals are enough and say less about someone's day.
@@ -128,7 +129,7 @@ fn format_time(total: u64, hours: &[(u32, u64)]) -> String {
 /// and `local_hour`. Does nothing when the person turned reading time off.
 pub fn record(session: &Session, local_date: &str, local_hour: u32, book: &str, seconds: u64, now_ms: u64) {
     let values = session.values();
-    if values.get("setting/reading-time").is_some_and(|v| v == "off") || seconds == 0 || local_hour > 23 || book.is_empty() || book.contains('/') {
+    if values.get("setting/reading-time").is_some_and(|v| v == "off") || seconds == 0 || local_hour > 23 || book.is_empty() {
         return;
     }
     let Some(day) = reading_day(&values, local_date, local_hour) else { return };
@@ -138,7 +139,7 @@ pub fn record(session: &Session, local_date: &str, local_hour: u32, book: &str, 
 
 /// Adds reading time by hand (a paper book, a device without sync).
 pub fn record_manual(session: &Session, date: &str, book: &str, seconds: u64, now_ms: u64) {
-    if day_number(date).is_none() || seconds == 0 || book.is_empty() || book.contains('/') {
+    if day_number(date).is_none() || seconds == 0 || book.is_empty() {
         return;
     }
     add(session, &format!("time/manual/{date}/{book}"), 12, seconds.min(24 * 3600), now_ms);

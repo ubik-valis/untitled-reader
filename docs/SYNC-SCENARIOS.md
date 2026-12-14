@@ -58,6 +58,21 @@ what is wrong if it doesn't work.
 | L15 | The person moves from Dropbox to OneDrive | Choosing a new place carries all positions over (the device writes everything again) | `moving_to_another_provider_keeps_everything` |
 | L16 | The sync folder is deleted or emptied by someone | "Your library was removed" (existing message); joining again writes everything back | existing: `sync_scenarios.rs` |
 
+## Across systems
+
+These run on real machines in CI (`.github/workflows/cross-platform.yml`). One sync folder goes from Windows to Linux to macOS and back to Windows; each machine runs one step of `core/tests/cross_platform.rs` on what the one before left. Every normal test run also runs all four steps on one machine.
+
+| # | Scenario | What is checked |
+|---|---|---|
+| X1 | A library started on Windows is joined from Linux | Positions, the theme and goals arrive unchanged; a book key with non-ASCII letters (`Grüße … Straßen.epub`) survives |
+| X2 | Linux reads on in the same book | The later place wins on the Mac and back on Windows |
+| X3 | A third system (Mac) joins and removes a book's place | The removal reaches Windows |
+| X4 | Reading time from three systems | Weekly minutes and the reading rhythm add up across devices, and late-night reading counts for the evening before |
+| X5 | Sync clients' own files and conflict copies (Windows `desktop.ini`, a Dropbox conflict copy written on Linux) | Never read, never deleted |
+| X6 | A device comes back with the state it kept | Windows step 4 uses the state from step 1 and gets every change since |
+
+Not covered yet: the apps themselves syncing with each other (the per-platform smoke tests each sync with their own local server), Android and iOS devices, and WebDAV across systems.
+
 ## Never
 
 | # | Promise | Test |
