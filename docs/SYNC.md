@@ -2,7 +2,7 @@
 
 The reader syncs reading positions and settings between a reader's own devices through storage
 the reader already has. There is no server of ours. This page describes the core part
-(`core/src/sync/`), which every platform shares. The apps don't use it yet.
+(`core/src/sync/`), which every platform shares. All four apps use it (Apple, Android, Windows, Linux); Android syncs through WebDAV only for now.
 
 ## Where it can sync
 
