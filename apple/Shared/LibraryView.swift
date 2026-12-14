@@ -101,6 +101,46 @@ final class Library {
         return files.filter { $0.pathExtension.lowercased() == "epub" }
     }
 
+    /// How the library is ordered (kept in UserDefaults "librarySort").
+    enum Order: String, CaseIterable, Identifiable {
+        case recent, title, author
+        var id: String { rawValue }
+        var label: String {
+            switch self {
+            case .recent: "Recently Read"
+            case .title: "Title"
+            case .author: "Author"
+            }
+        }
+    }
+
+    static func sorted(_ entries: [Entry], by order: Order) -> [Entry] {
+        let byTitle = { (a: Entry, b: Entry) in a.title.localizedStandardCompare(b.title) == .orderedAscending }
+        switch order {
+        case .recent: return sorted(entries)
+        case .title: return entries.sorted(by: byTitle)
+        case .author:
+            // Books without an author last; then by title.
+            return entries.sorted { a, b in
+                if a.author.isEmpty != b.author.isEmpty { return b.author.isEmpty }
+                // The same name in other letter case is the same author.
+                let c = a.author.compare(b.author, options: [.caseInsensitive, .numeric, .diacriticInsensitive], locale: .current)
+                return c == .orderedSame ? byTitle(a, b) : c == .orderedAscending
+            }
+        }
+    }
+
+    /// Removes a book from this device: to the Trash on the Mac, deleted on iPhone and iPad.
+    /// Highlights, notes and the reading position are kept (they belong to the book, not the file).
+    func remove(_ entry: Entry) throws {
+        #if os(macOS)
+        try FileManager.default.trashItem(at: entry.url, resultingItemURL: nil)
+        #else
+        try FileManager.default.removeItem(at: entry.url)
+        #endif
+        reload()
+    }
+
     static func sorted(_ entries: [Entry]) -> [Entry] {
         entries.sorted { a, b in
             switch (a.lastRead, b.lastRead) {
@@ -396,6 +436,9 @@ enum Shelf: String, CaseIterable, Identifiable, Hashable {
 struct LibraryView: View {
     @State private var library = Library()
     @State private var importing = false
+    @AppStorage("librarySort") private var order: Library.Order = .recent
+    @State private var removing: Library.Entry?
+    @State private var removeProblem: String?
     @State private var convertingPDF = false
     @State private var open: ReaderModel?
     @State private var showsSync = false
@@ -425,6 +468,20 @@ struct LibraryView: View {
                 Button("Don't Convert", role: .cancel) { library.convertPending(false) }
             } message: {
                 Text("This app reads EPUB books. Converting makes the PDF's text reflow to fit your screen and settings. Pictures, tables and the exact page layout are not kept. Your PDF stays as it is.")
+            }
+            .confirmationDialog(removeQuestion, isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+                                titleVisibility: .visible, presenting: removing) { e in
+                Button("Remove", role: .destructive) {
+                    do { try library.remove(e) } catch { removeProblem = error.localizedDescription }
+                }
+                Button("Cancel", role: .cancel) {}
+            } message: { _ in
+                Text(removeDetails)
+            }
+            .alert("The book couldn't be removed", isPresented: Binding(get: { removeProblem != nil }, set: { if !$0 { removeProblem = nil } })) {
+                Button("OK") {}
+            } message: {
+                Text(removeProblem ?? "")
             }
             .alert(booksFolderQuestion, isPresented: Binding(get: { SyncManager.shared.booksFolder != nil && library.progress == nil },
                                                              set: { if !$0 { SyncManager.shared.booksFolder = nil } })) {
@@ -613,9 +670,10 @@ struct LibraryView: View {
 
     private var visible: [Library.Entry] {
         let q = search.trimmingCharacters(in: .whitespaces)
-        return library.books.filter { e in
+        let found = library.books.filter { e in
             shelf.contains(e) && (q.isEmpty || e.title.localizedStandardContains(q) || e.author.localizedStandardContains(q))
         }
+        return order == .recent ? found : Library.sorted(found, by: order)
     }
 
     /// The book to continue: the most recently read one that isn't finished.
@@ -675,6 +733,7 @@ struct LibraryView: View {
                 .foregroundStyle(look.textColor)
                 .accessibilityAddTraits(.isHeader)
             Spacer()
+            sortMenu
             addMenu
         }
     }
@@ -687,6 +746,38 @@ struct LibraryView: View {
     private var pdfQuestion: String {
         let n = library.pendingPDFs.count
         return n == 1 ? "Convert this PDF to EPUB?" : "Convert \(n) PDFs to EPUB?"
+    }
+
+    private var sortMenu: some View {
+        Menu {
+            Picker("Sort By", selection: $order) {
+                ForEach(Library.Order.allCases) { Text($0.label).tag($0) }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Label("Sort", systemImage: "arrow.up.arrow.down")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(look.accentColor)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .controlSize(.large)
+        .fixedSize()
+        .accessibilityLabel("Sort Books")
+        .accessibilityValue(order.label)
+    }
+
+    private var removeQuestion: String {
+        guard let e = removing else { return "" }
+        return "Remove “\(e.title)” from this device?"
+    }
+
+    private var removeDetails: String {
+        #if os(macOS)
+        "The book file goes to the Trash. Highlights, notes and where you are in the book are kept."
+        #else
+        "The book file is deleted from this device. Highlights, notes and where you are in the book are kept."
+        #endif
     }
 
     private var addMenu: some View {
@@ -812,6 +903,10 @@ struct LibraryView: View {
                 ForEach(items) { e in
                     Button { openBook(e) } label: { BookCell(entry: e) }
                         .buttonStyle(.plain)
+                        .contextMenu {
+                            Button("Remove from This Device…", systemImage: "trash", role: .destructive) { removing = e }
+                        }
+                        .accessibilityAction(named: "Remove from This Device") { removing = e }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel([e.title, e.author, e.meta].filter { !$0.isEmpty }.joined(separator: ", "))
                         .accessibilityHint("Opens the book")

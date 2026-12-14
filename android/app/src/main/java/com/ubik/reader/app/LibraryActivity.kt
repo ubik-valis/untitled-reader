@@ -406,18 +406,50 @@ class LibraryActivity : Activity(), Sync.Listener {
         show()
     }
 
+    /** Recently read (the default), title or author; kept in the preferences. */
+    private fun chooseOrder() {
+        val keys = arrayOf("recent", "title", "author")
+        val prefs = getSharedPreferences("reader", Context.MODE_PRIVATE)
+        val now = keys.indexOf(prefs.getString("librarySort", "recent")).coerceAtLeast(0)
+        val names = arrayOf(getString(R.string.sort_recent), getString(R.string.sort_title), getString(R.string.sort_author))
+        AlertDialog.Builder(this).setTitle(R.string.sort_by)
+            .setSingleChoiceItems(names, now) { d, which ->
+                prefs.edit().putString("librarySort", keys[which]).apply()
+                d.dismiss()
+                show()
+            }
+            .setNegativeButton(android.R.string.cancel, null).showIn(look)
+    }
+
+    /**
+     * Removes the app's copy of a book from this device. Highlights, notes and the reading
+     * position are kept (they belong to the book, not the file).
+     */
+    private fun askRemove(e: Entry) {
+        AlertDialog.Builder(this).setTitle(getString(R.string.remove_question, e.title)).setMessage(R.string.remove_details)
+            .setPositiveButton(R.string.remove) { _, _ ->
+                if (!e.file.delete() && e.file.exists()) {
+                    AlertDialog.Builder(this).setMessage(R.string.remove_failed).setPositiveButton(android.R.string.ok, null).showIn(look)
+                }
+                reload()
+            }
+            .setNegativeButton(android.R.string.cancel, null).showIn(look)
+    }
+
     private fun showMore(anchor: View) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, R.string.add_books)
         popup.menu.add(0, 2, 1, R.string.add_sample)
         popup.menu.add(0, 3, 2, R.string.appearance)
         popup.menu.add(0, 4, 3, R.string.sync)
+        popup.menu.add(0, 5, 4, R.string.sort_by)
         popup.setOnMenuItemClickListener {
             when (it.itemId) {
                 1 -> pickBooks()
                 2 -> addSample()
                 3 -> chooseAppearance()
                 4 -> openSync()
+                5 -> chooseOrder()
             }
             true
         }
@@ -524,6 +556,16 @@ class LibraryActivity : Activity(), Sync.Listener {
                 Shelf.FINISHED -> it.finished
             }
         }.filter { q.isEmpty() || it.title.contains(q, ignoreCase = true) || it.authors.contains(q, ignoreCase = true) }
+            .let { found ->
+                // The same name in other letter case sorts together.
+                val collator = java.text.Collator.getInstance().apply { strength = java.text.Collator.SECONDARY }
+                when (getSharedPreferences("reader", Context.MODE_PRIVATE).getString("librarySort", "recent")) {
+                    "title" -> found.sortedWith(compareBy(collator) { it.title })
+                    // Books without an author last; then by title.
+                    "author" -> found.sortedWith(compareBy<Entry> { it.authors.isEmpty() }.thenBy(collator) { it.authors }.thenBy(collator) { it.title })
+                    else -> found
+                }
+            }
     }
 
     private fun show() {
@@ -601,6 +643,14 @@ class LibraryActivity : Activity(), Sync.Listener {
             contentDescription = listOf(e.title, e.authors, meta(e)).filter { it.isNotEmpty() }.joinToString(", ")
         }
         box.setOnClickListener { open(e) }
+        box.setOnLongClickListener { askRemove(e); true }
+        // TalkBack offers it as an action on the book.
+        box.accessibilityDelegate = object : View.AccessibilityDelegate() {
+            override fun onInitializeAccessibilityNodeInfo(host: View, info: android.view.accessibility.AccessibilityNodeInfo) {
+                super.onInitializeAccessibilityNodeInfo(host, info)
+                info.addAction(android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_LONG_CLICK, getString(R.string.remove_action)))
+            }
+        }
         box.addView(coverOf(e), lp())
         box.addView(label(14f, look.text, serif = true, weight = 600).apply {
             text = e.title

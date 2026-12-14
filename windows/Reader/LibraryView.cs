@@ -56,6 +56,12 @@ internal sealed class LibraryView : Grid
     /// <summary>Files and folders dropped on the library.</summary>
     public Action<List<string>>? DropBooks { get; init; }
     public string Query => search.Text;
+    /// <summary>How the shelf is ordered: "recent", "title" or "author".</summary>
+    public string Order { get; set; } = "recent";
+    public Action<string>? OrderChanged { get; init; }
+    /// <summary>Books that can be removed (the app's own copies; books in library folders stay where they are).</summary>
+    public Func<BookEntry, bool>? CanRemove { get; init; }
+    public Action<BookEntry>? Remove { get; init; }
 
     public LibraryView(Palette look, Section section, string query, Action<BookEntry> open, Action addBooks, Action addSample, Action showSync, Action showSettings)
     {
@@ -173,6 +179,23 @@ internal sealed class LibraryView : Grid
         var sampleItem = new MenuFlyoutItem { Text = "Add Sample Book" };
         sampleItem.Click += (_, _) => addSample();
         menu.Items.Add(sampleItem);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        var sort = new MenuFlyoutSubItem { Text = "Sort By", Icon = new FontIcon { Glyph = "\uE8CB" } };
+        var orders = new List<(string Key, RadioMenuFlyoutItem Item)>();
+        foreach (var (key, text) in new[] { ("recent", "Recently Read"), ("title", "Title"), ("author", "Author") })
+        {
+            var item = new RadioMenuFlyoutItem { Text = text, GroupName = "sort" };
+            item.Click += (_, _) =>
+            {
+                Order = key;
+                OrderChanged?.Invoke(key);
+                Render();
+            };
+            orders.Add((key, item));
+            sort.Items.Add(item);
+        }
+        menu.Items.Add(sort);
+        menu.Opening += (_, _) => { foreach (var (key, item) in orders) item.IsChecked = key == Order; };
         more.Flyout = menu;
         look.Focus(more);
 
@@ -228,6 +251,14 @@ internal sealed class LibraryView : Grid
             .Where(b => Current switch { Section.Reading => b.Started, Section.Finished => b.Finished, _ => true })
             .Where(b => q.Length == 0 || b.Title.Contains(q, StringComparison.CurrentCultureIgnoreCase) || b.Authors.Contains(q, StringComparison.CurrentCultureIgnoreCase))
             .ToList();
+        var byText = StringComparer.CurrentCultureIgnoreCase;
+        shown = Order switch
+        {
+            "title" => shown.OrderBy(b => b.Title, byText).ToList(),
+            // Books without an author last; then by title.
+            "author" => shown.OrderBy(b => b.Authors.Length == 0).ThenBy(b => b.Authors, byText).ThenBy(b => b.Title, byText).ToList(),
+            _ => shown,
+        };
 
         extras.Children.Clear();
         if (books.Count == 0)
@@ -345,6 +376,14 @@ internal sealed class LibraryView : Grid
     {
         const double width = 132;
         var stack = new StackPanel { Width = width, Spacing = 2, Tag = b };
+        if (CanRemove?.Invoke(b) == true)
+        {
+            var remove = new MenuFlyoutItem { Text = "Remove from Library\u2026", Icon = new FontIcon { Glyph = "\uE74D" } };
+            remove.Click += (_, _) => Remove?.Invoke(b);
+            var flyout = new MenuFlyout();
+            flyout.Items.Add(remove);
+            stack.ContextFlyout = flyout;
+        }
         stack.Children.Add(look.Shadowed(look.Cover(b.Title, b.Cover, width, 15)));
         stack.Children.Add(new TextBlock
         {

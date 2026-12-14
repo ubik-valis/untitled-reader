@@ -138,6 +138,8 @@ pub struct State {
     pub typography: String,
     /// The reading speed for "time left" (core pace.rs): "words per minute|turns". Never sent.
     pub pace: String,
+    /// How the library is ordered: "recent" (the default), "title" or "author".
+    pub library_sort: String,
     /// The page theme picked in the reader; `None` follows the look ([`Look::page`]).
     pub theme: Option<Theme>,
     pub appearance: Appearance,
@@ -157,6 +159,7 @@ impl Default for State {
             font_size: 19,
             typography: String::new(),
             pace: String::new(),
+            library_sort: "recent".into(),
             theme: None,
             appearance: Appearance::Automatic,
             positions: HashMap::new(),
@@ -222,6 +225,7 @@ impl State {
                 "font_size" => s.font_size = v.parse().unwrap_or(19).clamp(12, 40),
                 "theme" => s.theme = Theme::ALL.into_iter().find(|t| t.key() == v),
                 "pace" => s.pace = reader_core::pace::Pace::parse(v).to_text(),
+                "library_sort" if matches!(v, "recent" | "title" | "author") => s.library_sort = v.to_string(),
                 "typography" => {
                     if State::valid_typography(v) {
                         s.typography = v.to_string();
@@ -258,6 +262,9 @@ impl State {
 
     pub fn serialize(&self) -> String {
         let mut out = format!("font_size={}\n", self.font_size);
+        if self.library_sort != "recent" {
+            out.push_str(&format!("library_sort={}\n", self.library_sort));
+        }
         if !self.pace.is_empty() && self.pace != reader_core::pace::Pace::NEW.to_text() {
             out.push_str(&format!("pace={}\n", self.pace));
         }
@@ -437,6 +444,10 @@ mod tests {
         // Nothing saved: nothing written.
         assert!(!State::default().serialize().contains("typography"));
         assert!(!State::default().serialize().contains("pace"));
+        // The library's order is kept; anything else is the default.
+        let s = State { library_sort: "author".into(), ..State::default() };
+        assert_eq!(State::parse(&s.serialize()).library_sort, "author");
+        assert_eq!(State::parse("library_sort=size\n").library_sort, "recent");
         // The reading speed is kept; a broken one is a new reader.
         let s = State { pace: "231.5|12".into(), ..State::default() };
         assert_eq!(State::parse(&s.serialize()).pace, "231.5|12");

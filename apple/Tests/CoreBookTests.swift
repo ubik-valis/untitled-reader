@@ -152,6 +152,18 @@ import Testing
         #expect(back == s)
         #expect(s.coreString.contains("theme=sepia"))
     }
+
+    @MainActor @Test func libraryOrders() {
+        func book(_ title: String, _ author: String, read: Double?) -> Library.Entry {
+            Library.Entry(url: URL(fileURLWithPath: "/b/\(title).epub"), title: title, author: author, cover: nil,
+                          progress: read == nil ? nil : 0.5, chapter: nil, lastRead: read.map { Date(timeIntervalSince1970: $0) })
+        }
+        let all = [book("b Book", "Zed", read: 10), book("A Book", "", read: nil), book("c Book", "amy", read: 20), book("Book 10", "Amy", read: nil), book("Book 9", "Amy", read: nil)]
+        #expect(Library.sorted(all, by: .recent).map(\.title) == ["c Book", "b Book", "A Book", "Book 9", "Book 10"])
+        #expect(Library.sorted(all, by: .title).map(\.title) == ["A Book", "b Book", "Book 9", "Book 10", "c Book"])
+        // By author (case and numbers as people expect), books without one last.
+        #expect(Library.sorted(all, by: .author).map(\.title) == ["Book 9", "Book 10", "c Book", "b Book", "A Book"])
+    }
 }
 
 private final class Marker {}

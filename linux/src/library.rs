@@ -59,6 +59,7 @@ pub struct LibraryUi {
     segment_buttons: Vec<(Shelf, gtk::ToggleButton)>,
     pub content: gtk::Box,
     pub search: gtk::SearchEntry,
+    sort: gtk::DropDown,
     continue_slot: gtk::Box,
     /// Covers in rows; a plain grid, so every cover is one Tab and arrow-key stop.
     grid: gtk::Grid,
@@ -172,7 +173,15 @@ pub fn build() -> LibraryUi {
     set_margins(&content, 28, 32);
     content.append(&title);
     content.append(&segments);
-    content.append(&search);
+    // Search, and how the books are ordered.
+    let sort = gtk::DropDown::from_strings(&["Recently read", "Title", "Author"]);
+    sort.set_valign(gtk::Align::Center);
+    sort.update_property(&[gtk::accessible::Property::Label("Sort books")]);
+    sort.set_tooltip_text(Some("Sort books"));
+    let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    search_row.append(&search);
+    search_row.append(&sort);
+    content.append(&search_row);
     content.append(&continue_slot);
     content.append(&grid);
     content.append(&empty);
@@ -192,6 +201,7 @@ pub fn build() -> LibraryUi {
         segment_buttons,
         content,
         search,
+        sort,
         continue_slot,
         grid,
         empty,
@@ -232,6 +242,20 @@ pub fn connect(shared: &Shared) {
     }
     let s = shared.clone();
     lib.search.connect_search_changed(move |_| reload(&s));
+    let order = shared.1.borrow().state.library_sort.clone();
+    lib.sort.set_selected(SORTS.iter().position(|k| *k == order).unwrap_or(0) as u32);
+    let s = shared.clone();
+    lib.sort.connect_selected_notify(move |d| {
+        let key = SORTS.get(d.selected() as usize).copied().unwrap_or("recent");
+        if s.1.borrow().state.library_sort != key {
+            {
+                let mut r = s.1.borrow_mut();
+                r.state.library_sort = key.to_string();
+                r.state.save();
+            }
+            reload(&s);
+        }
+    });
     let s = shared.clone();
     lib.sync_row.connect_clicked(move |_| crate::show_sync(&s));
     // One column when the window is narrow. The surface reports every size change.
@@ -474,7 +498,10 @@ impl Entry {
     }
 }
 
-/// The books in the library, most recently read first, then by title.
+/// The orders the Sort list offers, in its order.
+const SORTS: [&str; 3] = ["recent", "title", "author"];
+
+/// The books in the library, most recently read first, then by title; or as the person chose.
 fn entries(shared: &Shared) -> Vec<Entry> {
     let names: Vec<String> = std::fs::read_dir(books_folder())
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.to_lowercase().ends_with(".epub")).collect())
@@ -489,10 +516,18 @@ fn entries(shared: &Shared) -> Vec<Entry> {
             file,
         })
         .collect();
-    books.sort_by(|a, b| {
-        let when = |e: &Entry| e.record.as_ref().map_or(0, |r| r.when);
-        when(b).cmp(&when(a)).then_with(|| a.info.title.to_lowercase().cmp(&b.info.title.to_lowercase()))
-    });
+    let title = |e: &Entry| e.info.title.to_lowercase();
+    match r.state.library_sort.as_str() {
+        "title" => books.sort_by_key(title),
+        // Books without an author last; then by title.
+        "author" => books.sort_by(|a, b| {
+            (a.info.authors.is_empty(), a.info.authors.to_lowercase(), title(a)).cmp(&(b.info.authors.is_empty(), b.info.authors.to_lowercase(), title(b)))
+        }),
+        _ => books.sort_by(|a, b| {
+            let when = |e: &Entry| e.record.as_ref().map_or(0, |r| r.when);
+            when(b).cmp(&when(a)).then_with(|| title(a).cmp(&title(b)))
+        }),
+    }
     books
 }
 
@@ -513,7 +548,10 @@ pub fn reload(shared: &Shared) {
     while let Some(child) = lib.continue_slot.first_child() {
         lib.continue_slot.remove(&child);
     }
-    let current = (query.is_empty() && shelf != Shelf::Finished).then(|| all.iter().find(|e| e.record.as_ref().is_some_and(|r| !r.finished))).flatten();
+    // (Whatever the order shown: the one read last.)
+    let current = (query.is_empty() && shelf != Shelf::Finished)
+        .then(|| all.iter().filter(|e| e.record.as_ref().is_some_and(|r| !r.finished)).max_by_key(|e| e.record.as_ref().map_or(0, |r| r.when)))
+        .flatten();
     if let Some(e) = current {
         lib.continue_slot.append(&continue_card(shared, e));
     }
@@ -582,12 +620,50 @@ fn book_tile(shared: &Shared, e: &Entry) -> gtk::Widget {
     button.set_valign(gtk::Align::Start);
     button.update_property(&[gtk::accessible::Property::Label(&e.info.title)]);
     let description = [e.info.authors.as_str(), meta.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(", ");
-    if !description.is_empty() {
-        button.update_property(&[gtk::accessible::Property::Description(&description)]);
-    }
     let (s, file) = (shared.clone(), e.file.clone());
     button.connect_clicked(move |_| crate::open_book(&s, &books_folder().join(&file)));
+    // Remove: right-click, or the Delete key on the focused book.
+    let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
+    let (s, file, title) = (shared.clone(), e.file.clone(), e.info.title.clone());
+    click.connect_pressed(move |_, _, _, _| ask_remove(&s, &file, &title));
+    button.add_controller(click);
+    let keys = gtk::EventControllerKey::new();
+    let (s, file, title) = (shared.clone(), e.file.clone(), e.info.title.clone());
+    keys.connect_key_pressed(move |_, key, _, _| {
+        if key == gtk::gdk::Key::Delete {
+            ask_remove(&s, &file, &title);
+            glib::Propagation::Stop
+        } else {
+            glib::Propagation::Proceed
+        }
+    });
+    button.add_controller(keys);
+    let hint = "Press Delete to remove it from the library";
+    let described = if description.is_empty() { hint.to_string() } else { format!("{description}. {hint}") };
+    button.update_property(&[gtk::accessible::Property::Description(&described)]);
     button.upcast()
+}
+
+/// "Move “Title” to the Trash?" The app's own copy of the book goes to the Trash; highlights,
+/// notes and the reading position are kept (they belong to the book, not the file).
+fn ask_remove(shared: &Shared, file: &str, title: &str) {
+    let dialog = gtk::AlertDialog::builder()
+        .message(format!("Remove \u{201C}{title}\u{201D} from the library?"))
+        .detail("The book file goes to the Trash. Highlights, notes and where you are in the book are kept.")
+        .buttons(["Cancel", "Remove"])
+        .cancel_button(0)
+        .default_button(0)
+        .build();
+    let (s, file) = (shared.clone(), file.to_string());
+    dialog.choose(Some(&shared.0.window), gio::Cancellable::NONE, move |answer| {
+        if !matches!(answer, Ok(1)) {
+            return;
+        }
+        if let Err(e) = gio::File::for_path(books_folder().join(&file)).trash(gio::Cancellable::NONE) {
+            gtk::AlertDialog::builder().message("The book couldn't be removed").detail(e.message()).build().show(Some(&s.0.window));
+        }
+        reload(&s);
+    });
 }
 
 /// Cover, title, "author · chapter · percent", progress bar and **Open**.

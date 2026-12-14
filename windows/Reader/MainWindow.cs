@@ -443,6 +443,10 @@ public sealed class MainWindow : Window
             AddFolder = () => _ = AddFolderAsync(),
             ManageFolders = () => _ = ManageFoldersAsync(),
             DropBooks = paths => _ = AddAsync(paths),
+            Order = state.LibrarySort,
+            OrderChanged = order => { state.LibrarySort = order; state.Save(); },
+            CanRemove = b => Path.GetFullPath(b.Path).StartsWith(Path.GetFullPath(BooksFolder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
+            Remove = b => _ = RemoveAsync(b),
         };
         screens.Children.Insert(0, library);
         library.SetBooks(Entries());
@@ -808,6 +812,33 @@ public sealed class MainWindow : Window
         {
             return null;
         }
+    }
+
+    /// <summary>Removes the app's own copy of a book, to the Recycle Bin. Highlights, notes and the
+    /// reading position are kept (they belong to the book, not the file).</summary>
+    private async Task RemoveAsync(BookEntry b)
+    {
+        var ask = new ContentDialog
+        {
+            Title = $"Remove \u201C{b.Title}\u201D from the library?",
+            Content = "The book file goes to the Recycle Bin. Highlights, notes and where you are in the book are kept.",
+            PrimaryButtonText = "Remove",
+            CloseButtonText = "Cancel",
+            DefaultButton = ContentDialogButton.Close,
+            XamlRoot = Content.XamlRoot,
+            RequestedTheme = look.ElementTheme,
+        };
+        if (await ask.ShowAsync() != ContentDialogResult.Primary) return;
+        try
+        {
+            var file = await Windows.Storage.StorageFile.GetFileFromPathAsync(b.Path);
+            await file.DeleteAsync(Windows.Storage.StorageDeleteOption.Default);
+        }
+        catch (Exception e)
+        {
+            await new ContentDialog { Title = "The book couldn't be removed", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme }.ShowAsync();
+        }
+        Reload();
     }
 
     private async Task ImportAsync()
@@ -1420,6 +1451,8 @@ public sealed class State
     public UpdateSettings Update { get; set; } = new();
     /// <summary>The Appearance setting: "auto" (Paper or Night, as Windows is light or dark), "paper", "night", "nordic" or "glass".</summary>
     public string Appearance { get; set; } = "auto";
+    /// <summary>How the library is ordered: "recent", "title" or "author".</summary>
+    public string LibrarySort { get; set; } = "recent";
     /// <summary>Whether someone picked the page theme in the reader; until then the look's applies. Unset in older files.</summary>
     public bool? ThemeChosen { get; set; }
     /// <summary>The last page theme seen in sync, so only a newly picked one is applied.</summary>

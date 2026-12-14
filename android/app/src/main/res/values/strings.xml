@@ -14,6 +14,15 @@
     <string name="shelves">Shelves</string>
     <string name="search">Search</string>
     <string name="search_none">No books match your search.</string>
+    <string name="sort_by">Sort by</string>
+    <string name="sort_recent">Recently read</string>
+    <string name="sort_title">Title</string>
+    <string name="sort_author">Author</string>
+    <string name="remove">Remove</string>
+    <string name="remove_action">Remove from this device</string>
+    <string name="remove_question">Remove “%1$s” from this device?</string>
+    <string name="remove_details">The book file is deleted from this device. Highlights, notes and where you are in the book are kept.</string>
+    <string name="remove_failed">The book couldn\'t be removed.</string>
     <string name="reading_none">No books in progress.</string>
     <string name="finished_none">No finished books yet.</string>
     <string name="continue_reading">Continue reading</string>
