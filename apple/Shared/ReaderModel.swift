@@ -91,6 +91,17 @@ final class ReaderModel {
         webView.evaluateJavaScript("reader.notebook()")
     }
     func toggleBookmark() { webView.evaluateJavaScript("reader.bookmark()") }
+    /// The page's text settings panel: size, font, spacing, margins, alignment, publisher styles.
+    func showTextSettings() {
+        showsControls = false
+        webView.evaluateJavaScript("reader.typography()")
+    }
+
+    /// One text size step smaller (-1) or larger (+1); the page works out the step.
+    func textSize(_ step: Int) {
+        webView.evaluateJavaScript("reader.textSize(\(step < 0 ? -1 : 1))")
+    }
+
     func showSearch() {
         showsControls = false
         webView.evaluateJavaScript("reader.search()")
@@ -155,6 +166,8 @@ final class ReaderModel {
             annotations(raw)
         case "search":
             if let q = m.query { search(q) }
+        case "settings":
+            if let v = m.value { settings.setTypography(v) }
         case "goto":
             if let s = m.spine { load(spine: s, fragment: "rp=\(m.progression ?? 0)") }
         case "copy":

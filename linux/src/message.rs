@@ -19,6 +19,8 @@ pub struct Message {
     pub swapped: Option<bool>,
     /// "search": the words to look for.
     pub query: Option<String>,
+    /// "settings": the text settings from the page's "Aa" panel.
+    pub value: Option<String>,
 }
 
 impl Message {
@@ -45,6 +47,7 @@ impl Message {
                         "href" => m.href = Some(v),
                         "text" => m.text = Some(v),
                         "query" => m.query = Some(v),
+                        "value" => m.value = Some(v),
                         _ => {}
                     }
                 }

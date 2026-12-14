@@ -871,11 +871,10 @@ public sealed class MainWindow : Window
         Grid.SetRow(statusRow, 1);
         reader.Children.Add(statusRow);
 
-        // Bottom bar: previous page, smaller text, the four themes, larger text, next page,
+        // Bottom bar: previous page, the four themes, text settings, next page, search,
         // bookmark, notes and highlights.
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE76B", FontSize = 14 }, "Previous page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.prev()")));
-        row.Children.Add(BarButton("A\u2212", "Smaller text", () => ChangeSize(state.Settings.FontSize - 1)));
         // A four-way choice, so the current theme is always visible (design/STYLE.md).
         var themes = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
         foreach (var t in Enum.GetValues<Theme>())
@@ -898,7 +897,13 @@ public sealed class MainWindow : Window
         }
         themeGroup.Child = themes;
         row.Children.Add(themeGroup);
-        row.Children.Add(BarButton("A+", "Larger text", () => ChangeSize(state.Settings.FontSize + 1)));
+        // "Aa": the page's text settings (size, font, spacing, margins, alignment, publisher styles).
+        row.Children.Add(BarButton("Aa", "Text settings", () =>
+        {
+            ShowControls(false);
+            _ = web.CoreWebView2?.ExecuteScriptAsync("reader.typography()");
+            web.Focus(FocusState.Programmatic);
+        }));
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE76C", FontSize = 14 }, "Next page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.next()")));
         var searchButton = BarButton(new FontIcon { Glyph = "\uE721", FontSize = 16 }, "Search in book (Ctrl+F)", ShowSearch);
         searchButton.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.F, Modifiers = Windows.System.VirtualKeyModifiers.Control });
@@ -1075,10 +1080,11 @@ public sealed class MainWindow : Window
         Restyle();
     }
 
-    /// <summary>Text size steps by 1 px between 12 and 40 (design/STYLE.md).</summary>
-    private void ChangeSize(int size)
+    /// <summary>Keeps the text settings the page sent and lays the page out again with them.</summary>
+    private void SetTypography(string value)
     {
-        state.Settings = state.Settings with { FontSize = Math.Clamp(size, 12, 40) };
+        if (!ReadingSettings.IsTypography(value) || value == state.Settings.Typography) return;
+        state.Settings = state.Settings with { Typography = value };
         state.Save();
         Restyle();
     }
@@ -1193,7 +1199,7 @@ public sealed class MainWindow : Window
     }
 
     private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href,
-        int? spine, string? text, bool? open, bool? swapped, string? query = null);
+        int? spine, string? text, bool? open, bool? swapped, string? query = null, string? value = null);
 
     // ---- Search in the book: the page draws the panel; the core searches ----
 
@@ -1284,6 +1290,9 @@ public sealed class MainWindow : Window
                 break;
             case "search":
                 if (m.query is { Length: > 0 and <= 200 } q) Search(q);
+                break;
+            case "settings":
+                if (m.value is { } v) SetTypography(v);
                 break;
             case "goto":
                 if (m.spine is int target && target >= 0 && target < book.Spine.Count)

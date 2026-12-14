@@ -160,9 +160,16 @@ public sealed class CoreBook : IDisposable
 public enum Theme { Paper, Sepia, Night, Nordic }
 
 /// <summary>How pages look; the same keys and limits as core/src/settings.rs.</summary>
-public sealed record ReadingSettings(int FontSize = 19, Theme Theme = Theme.Paper)
+/// <remarks>Typography is what the page's "Aa" panel sent ("font_size=…;font=…;…"); empty until
+/// someone changes it there, and then FontSize is only the old setting.</remarks>
+public sealed record ReadingSettings(int FontSize = 19, Theme Theme = Theme.Paper, string Typography = "")
 {
-    public string CoreString => $"font_size={FontSize};theme={Theme.ToString().ToLowerInvariant()}";
+    public string CoreString =>
+        (Typography.Length == 0 ? $"font_size={FontSize};justify=1;hyphenate=1" : Typography) + $";theme={Theme.ToString().ToLowerInvariant()}";
+
+    /// <summary>The page's text settings, if they are the plain key=value form (the theme stays ours).</summary>
+    public static bool IsTypography(string v) =>
+        v.Length is > 0 and <= 300 && !v.Contains("theme=") && v.All(c => c < 128 && (char.IsLetterOrDigit(c) || "_=;.".Contains(c)));
 }
 
 /// <summary>A theme's name and colours, from the core, so every platform looks the same (design/STYLE.md).</summary>

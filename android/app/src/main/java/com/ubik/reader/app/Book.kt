@@ -87,10 +87,20 @@ class Book private constructor(private var handle: Long) : Closeable {
 }
 
 /** How pages look; the same keys and limits as core/src/settings.rs. */
-data class ReadingSettings(val fontSize: Int = 19, val theme: Theme = Theme.PAPER) {
+/**
+ * [typography] is what the page's "Aa" panel sent ("font_size=…;font=…;…"); empty until someone
+ * changes it there, and then [fontSize] is only the old setting.
+ */
+data class ReadingSettings(val fontSize: Int = 19, val theme: Theme = Theme.PAPER, val typography: String = "") {
     enum class Theme(val key: String) { PAPER("paper"), SEPIA("sepia"), NIGHT("night"), NORDIC("nordic") }
 
-    val coreString get() = "font_size=$fontSize;theme=${theme.key}"
+    val coreString get() = (typography.ifEmpty { "font_size=$fontSize;justify=1;hyphenate=1" }) + ";theme=${theme.key}"
+
+    companion object {
+        /** The page's text settings, if they are the plain key=value form (the theme stays ours). */
+        fun isTypography(v: String) =
+            v.length in 1..300 && "theme=" !in v && v.all { it.code < 128 && (it.isLetterOrDigit() || it in "_=;.") }
+    }
 }
 
 /** A theme's name and colours, from the core, so every platform looks the same (design/STYLE.md). */

@@ -26,7 +26,7 @@ mod rewrite;
 mod settings;
 
 pub use epub::{Book, Metadata, SpineItem, TocEntry};
-pub use settings::{Settings, Theme};
+pub use settings::{Font, Settings, Theme};
 
 use std::fmt;
 

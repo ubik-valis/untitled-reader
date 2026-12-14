@@ -263,8 +263,8 @@ fn build(app: &gtk::Application) {
     reader_end.set_visible(false);
     header.pack_end(&reader_end);
 
-    // Bottom bar, shown on a tap in the middle of the page: previous page, smaller text, the
-    // four themes, larger text, next page (design/STYLE.md).
+    // Bottom bar, shown on a tap in the middle of the page: previous page, the four themes,
+    // text settings ("Aa"), next page.
     let bottom_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     bottom_bar.add_css_class("reader-bar");
     bottom_bar.set_halign(gtk::Align::Fill);
@@ -273,8 +273,7 @@ fn build(app: &gtk::Application) {
     inner.set_halign(gtk::Align::Center);
     inner.set_hexpand(true);
     let previous = text_button("‹", "Previous page");
-    let smaller = text_button("A−", "Smaller text");
-    let larger = text_button("A+", "Larger text");
+    let text = text_button("Aa", "Text settings");
     let next = text_button("›", "Next page");
     let themes = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     themes.update_property(&[gtk::accessible::Property::Label("Theme")]);
@@ -288,7 +287,7 @@ fn build(app: &gtk::Application) {
         themes.append(&b);
         theme_buttons.push((t, b));
     }
-    for w in [previous.upcast_ref::<gtk::Widget>(), smaller.upcast_ref(), themes.upcast_ref(), larger.upcast_ref(), next.upcast_ref()] {
+    for w in [previous.upcast_ref::<gtk::Widget>(), themes.upcast_ref(), text.upcast_ref(), next.upcast_ref()] {
         inner.append(w);
     }
     bottom_bar.append(&inner);
@@ -375,9 +374,12 @@ fn build(app: &gtk::Application) {
     let s = shared.clone();
     sync_button.connect_clicked(move |_| show_sync(&s));
     let s = shared.clone();
-    smaller.connect_clicked(move |_| change(&s, |st| st.font_size = st.font_size.saturating_sub(1).max(12)));
-    let s = shared.clone();
-    larger.connect_clicked(move |_| change(&s, |st| st.font_size = (st.font_size + 1).min(40)));
+    text.connect_clicked(move |_| {
+        // Out of the panel's way: the panel sits at the bottom of the page.
+        s.0.bottom_bar.set_visible(false);
+        s.0.web.grab_focus();
+        run_js(&s, "reader.typography()");
+    });
     let s = shared.clone();
     previous.connect_clicked(move |_| turn(&s, "reader.prev()"));
     let s = shared.clone();
@@ -792,6 +794,13 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
             }
         }
         "annotations" => annotations(shared, raw),
+        "settings" => {
+            if let Some(v) = m.value.filter(|v| State::valid_typography(v)) {
+                if shared.1.borrow().state.typography != v {
+                    change(shared, |st| st.typography = v);
+                }
+            }
+        }
         "search" => {
             if let Some(q) = m.query.filter(|q| !q.is_empty() && q.chars().count() <= 200) {
                 search(shared, q);

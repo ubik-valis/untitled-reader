@@ -262,6 +262,7 @@
   function start() {
     if (started) return;
     started = true;
+    applyPublisher();
     measure();
     var hit = pendingHit();
     show(hit >= 0 ? hit : target(location.hash), 'ready');
@@ -388,6 +389,7 @@
     bookmarkPages = {};
     ann.items = [];
     near = { next: null, prev: null };
+    applyPublisher();
     measure();
     post({ type: 'boundary', dir: dir, swapped: true });
     show(dir === 'next' ? 0 : pages - 1, 'ready');
@@ -560,10 +562,12 @@
   document.addEventListener('keydown', function (e) {
     if (panel) {
       if (e.key === 'Escape') { e.preventDefault(); closePanel(); }
+      else if (panel.rStep && (e.metaKey || e.ctrlKey) && !e.altKey && (e.key === '+' || e.key === '=' || e.key === '-')) { e.preventDefault(); panel.rStep(e.key === '-' ? -1 : 1); }
       return;
     }
     if (ui(e.target)) return;
     if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'f' || e.key === 'F')) { e.preventDefault(); search(); return; }
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === '+' || e.key === '=' || e.key === '-')) { e.preventDefault(); textSize(e.key === '-' ? -1 : 1); return; }
     if (e.key === 'Escape' && bar && bar.style.display !== 'none') { hideBar(); return; }
     if (e.key === 'Backspace' && backBtn && backBtn.style.display !== 'none') { e.preventDefault(); goBack(); return; }
     var k = e.key;
@@ -599,20 +603,27 @@
     if (started) relayout();
   });
 
-  // New settings: fetch only the settings stylesheet again (the core serves the new values),
-  // then lay out again at the same place. No chapter reload.
-  // The core counts settings changes and put the count at load time into the link; one call
-  // follows each change, so the next count is ours plus one and matches what the core serves.
+  // New settings: fetch only the settings stylesheet again (the core serves the current
+  // values; the number only makes each address new), then lay out again at the same place.
+  // No chapter reload. Quick changes overlap: only the newest sheet stays.
+  var styleVersion = 0;
+  var styleNewest = null;
   function restyle() {
-    var link = document.querySelector('link[href^="/__reader/settings.css"]');
-    if (!link) return;
+    var links = document.querySelectorAll('link[href^="/__reader/settings.css"]');
+    if (!links.length) return;
+    var link = links[links.length - 1];
     var p = progression();
     var m = /[?&]v=(\d+)/.exec(link.getAttribute('href'));
-    var version = (m ? parseInt(m[1], 10) : 0) + 1;
+    styleVersion = Math.max(styleVersion, m ? parseInt(m[1], 10) : 0) + 1;
     var fresh = link.cloneNode();
-    fresh.href = '/__reader/settings.css?v=' + version;
+    fresh.href = '/__reader/settings.css?v=' + styleVersion;
+    styleNewest = fresh;
     fresh.onload = function () {
-      link.remove();
+      if (fresh !== styleNewest) { fresh.remove(); return; }
+      Array.prototype.forEach.call(document.querySelectorAll('link[href^="/__reader/settings.css"]'), function (l) {
+        if (l !== fresh) l.remove();
+      });
+      applyPublisher();
       measure();
       show(Math.floor(p * pages + 1e-6));
       placeBookmarks();
@@ -1072,6 +1083,156 @@
     p.scrollTop = scroll;
   }
 
+  // ---- Text settings ("Aa") ----
+  // The panel shows the settings the core serves (settings.css: --r-font-size and the
+  // --r-set-* values) and sends every change as {type:"settings", value:"font_size=21;…"}.
+  // The app keeps that string, adds the theme, hands it to the core and calls reader.restyle(),
+  // which keeps the place. Sizes go in steps of 5 % (50 % to 300 % of 19 px).
+  var BASE_SIZE = 19;
+  var SIZES = (function () {
+    var out = [BASE_SIZE], n;
+    for (n = BASE_SIZE; n / 1.05 >= BASE_SIZE / 2; ) { n /= 1.05; out.unshift(Math.round(n * 2) / 2); }
+    for (n = BASE_SIZE; n * 1.05 <= BASE_SIZE * 3; ) { n *= 1.05; out.push(Math.round(n * 2) / 2); }
+    return out.filter(function (v, i, a) { return i === 0 || v !== a[i - 1]; });
+  })();
+  var SPACING = [['Compact', 1.3], ['Normal', 1.5], ['Relaxed', 1.8]];
+  var MARGINS = [['Narrow', 12], ['Normal', 24], ['Wide', 48]];
+  var FONTS = [['Book', 'book'], ['Serif', 'serif'], ['Sans', 'sans']];
+  var DEFAULTS = { size: BASE_SIZE, font: 'book', spacing: 1.5, margin: 24, justify: true, publisher: true };
+
+  function cssValue(name) {
+    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  }
+
+  function currentSettings() {
+    var num = function (name, fallback) { var v = parseFloat(cssValue(name)); return isFinite(v) ? v : fallback; };
+    return {
+      size: num('--r-font-size', DEFAULTS.size),
+      font: cssValue('--r-set-font') || DEFAULTS.font,
+      spacing: num('--r-line-height', DEFAULTS.spacing),
+      margin: num('--r-margin', DEFAULTS.margin),
+      justify: cssValue('--r-set-justify') !== '0',
+      publisher: cssValue('--r-set-publisher') !== '0'
+    };
+  }
+
+  function nearest(list, v) {
+    var best = 0;
+    list.forEach(function (x, i) { if (Math.abs(x - v) < Math.abs(list[best] - v)) best = i; });
+    return best;
+  }
+
+  function sendSettings(t) {
+    post({ type: 'settings', value: 'font_size=' + t.size + ';font=' + t.font + ';line_height=' + t.spacing +
+      ';margin=' + t.margin + ';justify=' + (t.justify ? 1 : 0) + ';hyphenate=' + (t.justify ? 1 : 0) +
+      ';publisher=' + (t.publisher ? 1 : 0) });
+  }
+
+  // The book's own stylesheets, on or off ("Publisher styles"). The reader's own are kept.
+  function applyPublisher() {
+    var on = cssValue('--r-set-publisher') !== '0';
+    Array.prototype.forEach.call(document.querySelectorAll('link[rel~="stylesheet"], style'), function (n) {
+      if ((n.localName === 'link' && ownStyle(n)) || n.hasAttribute('data-r-ui')) return;
+      if (n.tagName.toLowerCase() === 'link') n.disabled = !on;
+      else if (n.sheet) n.sheet.disabled = !on;
+    });
+  }
+
+  // One step smaller (-1) or larger (+1): keys and the app's own buttons.
+  function textSize(dir) {
+    if (panel && panel.rStep) { panel.rStep(dir); return; }
+    var t = currentSettings();
+    var i = nearest(SIZES, t.size) + (dir < 0 ? -1 : 1);
+    if (i < 0 || i >= SIZES.length) return;
+    t.size = SIZES[i];
+    sendSettings(t);
+  }
+
+  function typography() {
+    var t = currentSettings();
+    var p = openPanel('foot', 'Text settings');
+    p.className += ' r-panel-type';
+    var head = el('div', 'r-head');
+    head.appendChild(el('h2', 'r-title', 'Text'));
+    head.appendChild(button('Default', 'r-btn', function () {
+      t = JSON.parse(JSON.stringify(DEFAULTS));
+      change();
+    }));
+    head.appendChild(button('Done', 'r-btn r-primary', closePanel));
+    p.appendChild(head);
+    var body = el('div', 'r-type');
+    p.appendChild(body);
+    // Built once; a change only updates the controls (a redraw would lose quick taps and focus).
+    var updates = [];
+    var refresh = function () { updates.forEach(function (u) { u(); }); };
+    var change = function () { sendSettings(t); refresh(); };
+    p.rStep = function (dir) {
+      var i = nearest(SIZES, t.size) + (dir < 0 ? -1 : 1);
+      if (i < 0 || i >= SIZES.length) return;
+      t.size = SIZES[i];
+      change();
+    };
+
+    // A row of choices, one pressed (a segmented control).
+    var choices = function (label, list, isOn, pick) {
+      var row = el('div', 'r-row');
+      var name = el('span', 'r-row-name', label);
+      name.id = 'r-l-' + label.replace(/\W/g, '');
+      row.appendChild(name);
+      var g = el('div', 'r-seg');
+      g.setAttribute('role', 'group');
+      g.setAttribute('aria-labelledby', name.id);
+      list.forEach(function (c) {
+        var b = button(c[0], 'r-btn r-seg-btn', function () { pick(c[1]); change(); });
+        updates.push(function () { b.setAttribute('aria-pressed', isOn(c[1]) ? 'true' : 'false'); });
+        g.appendChild(b);
+      });
+      row.appendChild(g);
+      body.appendChild(row);
+    };
+
+    var row = el('div', 'r-row');
+    var sizeName = el('span', 'r-row-name', 'Size');
+    sizeName.id = 'r-l-Size';
+    row.appendChild(sizeName);
+    var g = el('div', 'r-seg r-size');
+    g.setAttribute('role', 'group');
+    g.setAttribute('aria-labelledby', sizeName.id);
+    var smaller = button('A\u2212', 'r-btn r-seg-btn r-smaller', function () { p.rStep(-1); });
+    smaller.setAttribute('aria-label', 'Smaller text');
+    var value = el('span', 'r-size-value');
+    value.setAttribute('role', 'status');
+    var larger = button('A+', 'r-btn r-seg-btn r-larger', function () { p.rStep(1); });
+    larger.setAttribute('aria-label', 'Larger text');
+    updates.push(function () {
+      var i = nearest(SIZES, t.size);
+      value.textContent = Math.round(SIZES[i] / BASE_SIZE * 100) + '\u202f%';
+      // At the ends the button stays focusable (so the focus isn't lost) but does nothing.
+      smaller.setAttribute('aria-disabled', i === 0 ? 'true' : 'false');
+      larger.setAttribute('aria-disabled', i === SIZES.length - 1 ? 'true' : 'false');
+    });
+    g.appendChild(smaller); g.appendChild(value); g.appendChild(larger);
+    row.appendChild(g);
+    body.appendChild(row);
+    choices('Font', FONTS, function (v) { return t.font === v; }, function (v) { t.font = v; });
+    var sp = SPACING.map(function (c) { return c[1]; });
+    choices('Line spacing', SPACING, function (v) { return sp[nearest(sp, t.spacing)] === v; }, function (v) { t.spacing = v; });
+    var mg = MARGINS.map(function (c) { return c[1]; });
+    choices('Margins', MARGINS, function (v) { return mg[nearest(mg, t.margin)] === v; }, function (v) { t.margin = v; });
+    choices('Alignment', [['Justified', true], ['Left', false]], function (v) { return t.justify === v; }, function (v) { t.justify = v; });
+    var pub = el('label', 'r-row r-check');
+    var box = el('input');
+    box.type = 'checkbox';
+    box.addEventListener('change', function () { t.publisher = box.checked; change(); });
+    updates.push(function () { box.checked = t.publisher; });
+    pub.appendChild(box);
+    pub.appendChild(el('span', 'r-row-name', 'Publisher styles'));
+    pub.appendChild(el('span', 'r-row-hint', 'The book\u2019s own fonts, indents and spacing'));
+    body.appendChild(pub);
+    refresh();
+    smaller.focus();
+  }
+
   // ---- Search in the book ----
   // The panel asks the app ({type:"search", query}); the app asks the core, which searches
   // every chapter, and answers with reader.searchResults(json). A result in this chapter is
@@ -1256,6 +1417,8 @@
     goTo: function (p) { show(findHold && Date.now() < findHold ? findPage : Math.floor(p * pages + 1e-6)); },
     search: search,
     searchResults: searchResults,
+    typography: typography,
+    textSize: textSize,
     annotations: annotations,
     notebook: notebook,
     bookmark: bookmark,

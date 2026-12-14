@@ -35,11 +35,10 @@
     <string name="bookmark">Bookmark</string>
     <string name="bookmark_page">Bookmark page</string>
     <string name="notes">Notes</string>
+    <string name="text_settings">Text settings</string>
     <string name="search_in_book">Search in book</string>
     <string name="notes_and_highlights">Notes and highlights</string>
     <string name="theme">Theme</string>
-    <string name="smaller">Smaller text</string>
-    <string name="larger">Larger text</string>
     <string name="previous_page">Previous page</string>
     <string name="next_page">Next page</string>
     <!-- Sync (docs/SYNC.md, "Connecting an app") -->

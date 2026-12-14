@@ -163,9 +163,12 @@ $c = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Auto
 Write-Host ("buttons: " + (((Window).FindAll([System.Windows.Automation.TreeScope]::Descendants, $c) | ForEach-Object { $_.Current.Name }) -join ' | '))
 # The reading controls are found by name; if UI Automation can't see them, the clicks fall back
 # to where the bottom bar and the title bar put them in the 900x720 window.
-Press 'Sepia' 415 648; Press 'Larger text' 620 648; Press 'Larger text' 620 648; Shot 'sepia-larger' 3
-Press 'Night' 485 648; Shot 'night'
-Press 'Nordic' 555 648; Shot 'nordic'
+# Text settings: "Aa" opens the page's panel; its size buttons are named inside the page.
+Press 'Sepia' 391 648; Press 'Text settings' 596 648; Start-Sleep 1; Shot 'text-settings'
+Press 'Larger text'; Press 'Larger text'; Shot 'sepia-larger' 3
+[W]::Key(0x1B); Start-Sleep 1; [W]::Click(450, 380); Shot 'controls-again'
+Press 'Night' 461 648; Shot 'night'
+Press 'Nordic' 531 648; Shot 'nordic'
 Press 'Contents' 731 24; Shot 'contents'
 [W]::Key(0x1B); Shot 'after-contents'
 # Highlights and notes (docs/ANNOTATIONS.md): select a line of text, take the colour bar's first

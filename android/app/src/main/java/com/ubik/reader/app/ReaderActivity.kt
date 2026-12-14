@@ -81,6 +81,7 @@ class ReaderActivity : Activity(), Sync.Listener {
         settings = ReadingSettings(
             prefs.getInt("fontSize", 19),
             ReadingSettings.Theme.entries.firstOrNull { it.key == prefs.getString("theme", null) } ?: look.page,
+            prefs.getString("typography", null)?.takeIf { ReadingSettings.isTypography(it) } ?: "",
         )
         // The library lists the most recently read first.
         prefs.edit().putLong("opened.$bookId", System.currentTimeMillis()).apply()
@@ -225,7 +226,7 @@ class ReaderActivity : Activity(), Sync.Listener {
         }
     }
 
-    /** Previous page, smaller text, the four themes, larger text, next page. */
+    /** Previous page, the four themes, text settings ("Aa"), next page. */
     private fun buildBottomBar(): LinearLayout {
         themes = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -247,8 +248,11 @@ class ReaderActivity : Activity(), Sync.Listener {
             themeButtons += t to b
         }
         barButton("‹", getString(R.string.previous_page)) { web.evaluateJavascript("reader.prev()", null) }
-        barButton("A−", getString(R.string.smaller)) { change(settings.copy(fontSize = (settings.fontSize - 1).coerceAtLeast(12))) }
-        barButton("A+", getString(R.string.larger)) { change(settings.copy(fontSize = (settings.fontSize + 1).coerceAtMost(40))) }
+        barButton("Aa", getString(R.string.text_settings)) {
+            showControls(false)
+            web.requestFocus()
+            web.evaluateJavascript("reader.typography()", null)
+        }
         barButton("›", getString(R.string.next_page)) { web.evaluateJavascript("reader.next()", null) }
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -258,12 +262,12 @@ class ReaderActivity : Activity(), Sync.Listener {
     }
 
     /**
-     * One row on wide screens (‹ A− themes A+ ›); on phones the four themes get their own row
+     * One row on wide screens (‹ themes Aa ›); on phones the four themes get their own row
      * above the others, so every button keeps 48 dp and its whole word.
      */
     private fun arrangeBottomBar() {
-        val (prev, smaller, larger, next) = barButtons.takeLast(4)
-        val all = listOf<View>(prev, smaller, larger, next, themes) + themeButtons.map { it.second }
+        val (prev, text, next) = barButtons.takeLast(3)
+        val all = listOf<View>(prev, text, next, themes) + themeButtons.map { it.second }
         all.forEach { (it.parent as? ViewGroup)?.removeView(it) }
         bottomBar.removeAllViews()
         val wideBar = resources.configuration.screenWidthDp >= 600
@@ -276,14 +280,14 @@ class ReaderActivity : Activity(), Sync.Listener {
             gravity = Gravity.CENTER
         }
         row.addView(prev, wrap())
-        row.addView(smaller, wrap())
         if (wideBar) {
             row.addView(themes, wrap())
         } else {
             row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
             bottomBar.addView(themes, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
-        row.addView(larger, wrap())
+        row.addView(text, wrap())
+        if (!wideBar) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         row.addView(next, wrap())
         bottomBar.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
@@ -298,7 +302,7 @@ class ReaderActivity : Activity(), Sync.Listener {
     private fun change(new: ReadingSettings) {
         if (new.theme != settings.theme) Sync.set(Sync.THEME_KEY, new.theme.key)
         getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
-            .putInt("fontSize", new.fontSize).putString("theme", new.theme.key).apply()
+            .putInt("fontSize", new.fontSize).putString("theme", new.theme.key).putString("typography", new.typography).apply()
         applySettings(new)
     }
 
@@ -409,6 +413,7 @@ class ReaderActivity : Activity(), Sync.Listener {
             "menu" -> showControls(topBar.visibility != View.VISIBLE)
             "link" -> go(m.optString("href"))
             "annotations" -> annotations(json)
+            "settings" -> m.optString("value").takeIf { ReadingSettings.isTypography(it) && it != settings.typography }?.let { change(settings.copy(typography = it)) }
             "search" -> m.optString("query").takeIf { it.isNotEmpty() && it.length <= 200 }?.let { q ->
                 Sync.search(book, q) { answer ->
                     if (answer != null && !isDestroyed) web.evaluateJavascript("reader.searchResults($answer)", null)

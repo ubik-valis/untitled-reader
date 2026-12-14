@@ -32,6 +32,7 @@ OPF = """<?xml version="1.0" encoding="utf-8"?>
     <item id="ch1" href="ch1.xhtml" media-type="application/xhtml+xml"/>
     <item id="ch2" href="ch2.xhtml" media-type="application/xhtml+xml"/>
     <item id="notes" href="notes.xhtml" media-type="application/xhtml+xml"/>
+    <item id="css" href="book.css" media-type="text/css"/>
   </manifest>
   <spine><itemref idref="ch1"/><itemref idref="ch2"/><itemref idref="notes" linear="no"/></spine>
 </package>"""
@@ -50,7 +51,7 @@ def text(n, seed):
 
 def chapter(body):
     return ('<?xml version="1.0" encoding="utf-8"?>\n<html xmlns="http://www.w3.org/1999/xhtml" '
-            'xmlns:epub="http://www.idpf.org/2007/ops"><head><title>t</title></head><body>'
+            'xmlns:epub="http://www.idpf.org/2007/ops"><head><title>t</title><link rel="stylesheet" type="text/css" href="book.css"/></head><body>'
             + body + '</body></html>')
 
 
@@ -73,6 +74,8 @@ def build_book(path):
         z.writestr("META-INF/container.xml", CONTAINER)
         z.writestr("OEBPS/content.opf", OPF)
         z.writestr("OEBPS/ch1.xhtml", ch1)
+        # The book's own style: the text settings' "Publisher styles" switch turns it off.
+        z.writestr("OEBPS/book.css", "p { text-indent: 1.5em; }")
         z.writestr("OEBPS/ch2.xhtml", ch2)
         z.writestr("OEBPS/notes.xhtml", notes)
 

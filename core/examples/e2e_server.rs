@@ -75,6 +75,10 @@ fn handle(mut s: TcpStream, book: &Book, tests: &PathBuf, a: &Session, b: &Sessi
             let answer = annotations::apply(a, Some(&book.meta), BOOK, spine, &body, now());
             (200, "application/json".into(), answer.into_bytes())
         }
+        ("POST", "/__test/settings") => {
+            book.set_settings(reader_core::Settings::parse(&body));
+            (200, "text/plain".into(), b"ok".to_vec())
+        }
         ("POST", "/__test/search") => (200, "application/json".into(), book.search_json(&body).into_bytes()),
         ("GET", "/__test/sync") => {
             let t = now();

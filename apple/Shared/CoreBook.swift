@@ -186,8 +186,32 @@ struct ReadingSettings: Equatable, Codable, Sendable {
     enum Theme: String, Codable, CaseIterable, Sendable { case paper, sepia, night, nordic }
     var fontSize: Double = 19
     var theme: Theme = .paper
+    /// The page's text settings ("font_size=…;font=…;…"), as its "Aa" panel sends them. Empty
+    /// until someone changes them there; then `fontSize` is only the old setting.
+    var typography = ""
+
+    init(fontSize: Double = 19, theme: Theme = .paper, typography: String = "") {
+        self.fontSize = fontSize
+        self.theme = theme
+        self.typography = typography
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fontSize = try c.decodeIfPresent(Double.self, forKey: .fontSize) ?? 19
+        theme = try c.decodeIfPresent(Theme.self, forKey: .theme) ?? .paper
+        typography = try c.decodeIfPresent(String.self, forKey: .typography) ?? ""
+    }
 
     var coreString: String {
-        "font_size=\(fontSize);theme=\(theme.rawValue);justify=1;hyphenate=1"
+        (typography.isEmpty ? "font_size=\(fontSize);justify=1;hyphenate=1" : typography) + ";theme=\(theme.rawValue)"
+    }
+
+    /// Takes what the page sent, if it is the plain `key=value;…` form (the theme stays ours).
+    mutating func setTypography(_ value: String) {
+        guard value.count <= 300,
+              value.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || "_=;.".contains($0)) }),
+              !value.contains("theme=") else { return }
+        typography = value
     }
 }

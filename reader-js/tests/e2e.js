@@ -23,6 +23,10 @@
           .then(function (r) { return r.text(); })
           .then(function (t) { window.reader.annotations(JSON.parse(t)); });
       }
+      if (m.type === 'settings') {
+        fetch('/__test/settings', { method: 'POST', body: m.value })
+          .then(function () { window.reader.restyle(); });
+      }
       if (m.type === 'search') {
         fetch('/__test/search', { method: 'POST', body: m.query })
           .then(function (r) { return r.text(); })
@@ -238,6 +242,59 @@
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, bubbles: true }));
     ok(!!document.querySelector('.r-panel-search'), 'Ctrl+F opens search');
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    window.reader.goTo(0);
+
+    // Text settings: the panel shows the core's values, sends changes, keeps the place.
+    var firstP = document.querySelector('body > p, body p');
+    ok(getComputedStyle(firstP).textIndent === '28.5px', "the book's own styles apply", getComputedStyle(firstP).textIndent);
+    window.reader.goTo(0.5);
+    var before = state().progression;
+    window.reader.typography();
+    var tp = document.querySelector('.r-panel-type');
+    ok(!!tp && tp.getAttribute('role') === 'dialog' && tp.getAttribute('aria-label') === 'Text settings', 'Aa opens the text settings');
+    ok(/100\u202f%/.test(tp.querySelector('.r-size-value').textContent), 'the size shows as 100 %', tp.querySelector('.r-size-value').textContent);
+    var pressed = function (label) {
+      return Array.prototype.slice.call(tp.querySelectorAll('[aria-pressed="true"]')).map(function (b) { return b.textContent; }).join(',');
+    };
+    ok(pressed() === 'Book,Normal,Normal,Justified', 'the current choices are pressed', pressed());
+    msgs.length = 0;
+    tp.querySelector('.r-larger').click();
+    var sent = last('settings');
+    ok(sent && /^font_size=20;font=book;line_height=1.5;margin=24;justify=1;hyphenate=1;publisher=1$/.test(sent.value), 'a step larger is 5 %', sent && sent.value);
+    await until(function () { return parseFloat(getComputedStyle(document.body).fontSize) === 20; }, 3000);
+    ok(parseFloat(getComputedStyle(document.body).fontSize) === 20, 'the page gets the new size without a reload', getComputedStyle(document.body).fontSize);
+    ok(Math.abs(state().progression - before) < 0.08, 'the place is kept', before.toFixed(3) + ' -> ' + state().progression.toFixed(3));
+    var sansBtn = Array.prototype.filter.call(tp.querySelectorAll('.r-seg-btn'), function (b) { return b.textContent === 'Sans'; })[0];
+    sansBtn.focus();
+    sansBtn.click();
+    await until(function () { return /system-ui/.test(getComputedStyle(firstP).fontFamily); }, 3000);
+    ok(/system-ui/.test(getComputedStyle(firstP).fontFamily), 'Sans sets the text in a sans face', getComputedStyle(firstP).fontFamily);
+    ok(document.activeElement === sansBtn && sansBtn.getAttribute('aria-pressed') === 'true', 'the pressed choice keeps the focus and says it is on', document.activeElement && document.activeElement.textContent);
+    var big = tp.querySelector('.r-larger');
+    msgs.length = 0;
+    big.click(); big.click(); big.click();
+    ok(/font_size=23/.test(last('settings').value) && /121/.test(tp.querySelector('.r-size-value').textContent), 'three quick taps are three steps', last('settings').value);
+    tp.querySelector('.r-smaller').click(); tp.querySelector('.r-smaller').click();
+    await until(function () { return parseFloat(getComputedStyle(document.body).fontSize) === 21; }, 3000);
+    ok(parseFloat(getComputedStyle(document.body).fontSize) === 21, 'the page ends at the last size asked for', getComputedStyle(document.body).fontSize);
+    var pubBox = tp.querySelector('.r-check input');
+    pubBox.click();
+    await until(function () { return getComputedStyle(firstP).textIndent === '0px'; }, 3000);
+    ok(getComputedStyle(firstP).textIndent === '0px', "publisher styles off drops the book's own styles", getComputedStyle(firstP).textIndent);
+    ok(/publisher=0/.test(last('settings').value), 'and says so to the app');
+    var leftBtn = Array.prototype.filter.call(tp.querySelectorAll('.r-seg-btn'), function (b) { return b.textContent === 'Left'; })[0];
+    leftBtn.click();
+    await until(function () { return getComputedStyle(firstP).textAlign === 'start' || getComputedStyle(firstP).textAlign === 'left'; }, 3000);
+    ok(/start|left/.test(getComputedStyle(firstP).textAlign), 'Left aligns the text left', getComputedStyle(firstP).textAlign);
+    ok(/hyphenate=0/.test(last('settings').value), 'left-aligned text is not hyphenated');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: '=', ctrlKey: true, bubbles: true }));
+    ok(/font_size=22/.test(last('settings').value), 'Ctrl+= is a step larger', last('settings').value);
+    tp.querySelector('.r-head .r-btn').click(); // Default
+    await until(function () { return getComputedStyle(firstP).textIndent !== '0px' && parseFloat(getComputedStyle(document.body).fontSize) === 19; }, 3000);
+    ok(last('settings').value === 'font_size=19;font=book;line_height=1.5;margin=24;justify=1;hyphenate=1;publisher=1', 'Default brings everything back', last('settings').value);
+    ok(getComputedStyle(firstP).textIndent !== '0px', "and the book's styles with it");
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ok(!document.querySelector('.r-panel-type'), 'Escape closes the text settings');
     window.reader.goTo(0);
 
     // Performance: turning 200 pages back and forth stays fast.

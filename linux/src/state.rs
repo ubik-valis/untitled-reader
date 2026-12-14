@@ -133,6 +133,9 @@ impl SyncSettings {
 #[derive(Debug, PartialEq)]
 pub struct State {
     pub font_size: u32,
+    /// What the page's "Aa" panel sent ("font_size=…;font=…;…"); empty until someone changes
+    /// it there, and then `font_size` is only the old setting.
+    pub typography: String,
     /// The page theme picked in the reader; `None` follows the look ([`Look::page`]).
     pub theme: Option<Theme>,
     pub appearance: Appearance,
@@ -150,6 +153,7 @@ impl Default for State {
     fn default() -> Self {
         State {
             font_size: 19,
+            typography: String::new(),
             theme: None,
             appearance: Appearance::Automatic,
             positions: HashMap::new(),
@@ -197,7 +201,13 @@ impl State {
 
     /// The settings string the core understands (core/src/settings.rs).
     pub fn core_settings(&self, look: Look) -> String {
-        format!("font_size={};theme={}", self.font_size, self.page_theme(look).key())
+        let text = if self.typography.is_empty() { format!("font_size={};justify=1;hyphenate=1", self.font_size) } else { self.typography.clone() };
+        format!("{text};theme={}", self.page_theme(look).key())
+    }
+
+    /// The page's text settings, if they are the plain `key=value;…` form (the theme stays ours).
+    pub fn valid_typography(v: &str) -> bool {
+        (1..=300).contains(&v.len()) && !v.contains("theme=") && v.bytes().all(|c| c.is_ascii_alphanumeric() || b"_=;.".contains(&c))
     }
 
     pub fn parse(text: &str) -> State {
@@ -208,6 +218,11 @@ impl State {
             match k {
                 "font_size" => s.font_size = v.parse().unwrap_or(19).clamp(12, 40),
                 "theme" => s.theme = Theme::ALL.into_iter().find(|t| t.key() == v),
+                "typography" => {
+                    if State::valid_typography(v) {
+                        s.typography = v.to_string();
+                    }
+                }
                 "appearance" => s.appearance = Appearance::from_key(v),
                 "sync" => s.sync.mode = SyncMode::from_key(v),
                 "sync.device" => {
@@ -239,6 +254,9 @@ impl State {
 
     pub fn serialize(&self) -> String {
         let mut out = format!("font_size={}\n", self.font_size);
+        if !self.typography.is_empty() {
+            out.push_str(&format!("typography={}\n", self.typography));
+        }
         if let Some(t) = self.theme {
             out.push_str(&format!("theme={}\n", t.key()));
         }
@@ -400,7 +418,7 @@ mod tests {
 
     #[test]
     fn settings_string_matches_core() {
-        let s = State { font_size: 21, theme: Some(Theme::Sepia), ..State::default() };
+        let s = State { font_size: 21, theme: Some(Theme::Sepia), typography: "font_size=22;font=sans;publisher=0".into(), ..State::default() };
         let parsed = reader_core::Settings::parse(&s.core_settings(Look::Night));
         assert!(parsed.css().contains("--r-font-size:21px"));
         assert!(parsed.css().contains("#f4ecd8"));

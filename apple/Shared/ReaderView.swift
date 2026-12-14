@@ -18,6 +18,9 @@ struct ReaderView: View {
             Button("Previous Page") { model.previous() }.keyboardShortcut(.leftArrow, modifiers: [])
             Button("Previous Page") { model.previous() }.keyboardShortcut(.space, modifiers: .shift)
             Button("Search in Book") { model.showSearch() }.keyboardShortcut("f", modifiers: .command)
+            Button("Larger Text") { model.textSize(1) }.keyboardShortcut("+", modifiers: .command)
+            Button("Larger Text") { model.textSize(1) }.keyboardShortcut("=", modifiers: .command)
+            Button("Smaller Text") { model.textSize(-1) }.keyboardShortcut("-", modifiers: .command)
         }
         // While the page's note editor is open, Space and the arrows type into it.
         .disabled(model.pagePanelOpen)
@@ -105,15 +108,14 @@ struct ReaderView: View {
         .environment(\.colorScheme, look.colorScheme)
     }
 
-    /// One row where it fits (STYLE.md order: previous, smaller, theme, larger, next); on a
-    /// narrow phone the theme choice gets its own row above, so all four names stay readable.
+    /// One row where it fits (previous, theme, text settings, next); on a narrow phone the theme
+    /// choice gets its own row above, so all four names stay readable.
     private var bottomBar: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
                 Button("Previous Page", systemImage: "chevron.left") { model.previous() }
-                smallerButton
                 themePicker.fixedSize()
-                largerButton
+                textButton
                 Button("Next Page", systemImage: "chevron.right") { model.next() }
             }
             VStack(spacing: 4) {
@@ -121,9 +123,7 @@ struct ReaderView: View {
                 HStack {
                     Button("Previous Page", systemImage: "chevron.left") { model.previous() }
                     Spacer()
-                    smallerButton
-                    Spacer()
-                    largerButton
+                    textButton
                     Spacer()
                     Button("Next Page", systemImage: "chevron.right") { model.next() }
                 }
@@ -138,16 +138,9 @@ struct ReaderView: View {
         .environment(\.colorScheme, look.colorScheme)
     }
 
-    private var smallerButton: some View {
-        Button("Smaller Text", systemImage: "textformat.size.smaller") {
-            model.settings.fontSize = max(12, model.settings.fontSize - 1)
-        }
-    }
-
-    private var largerButton: some View {
-        Button("Larger Text", systemImage: "textformat.size.larger") {
-            model.settings.fontSize = min(40, model.settings.fontSize + 1)
-        }
+    /// "Aa": the page's text settings (size, font, spacing, margins, alignment, publisher styles).
+    private var textButton: some View {
+        Button("Text Settings", systemImage: "textformat.size") { model.showTextSettings() }
     }
 
     private var themePicker: some View {

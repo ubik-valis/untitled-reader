@@ -43,6 +43,8 @@ struct PageMessage: Decodable {
     var open: Bool?
     /// "search": the words to look for.
     var query: String?
+    /// "settings": the text settings from the page's "Aa" panel.
+    var value: String?
 }
 
 /// Receives script messages without the web view keeping its owner alive.

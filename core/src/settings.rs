@@ -14,7 +14,40 @@ pub struct Settings {
     pub theme: Theme,
     pub justify: bool,
     pub hyphenate: bool,
+    /// Which face the text is set in: the book's own, or ours.
+    pub font: Font,
+    /// Use the book's own stylesheets (fonts, indents, spacing). Off: only the reader's styles.
+    pub publisher: bool,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Font {
+    /// The book's fonts where it sets them; our serif elsewhere.
+    Book,
+    Serif,
+    Sans,
+}
+
+impl Font {
+    pub fn parse(s: &str) -> Font {
+        match s {
+            "serif" => Font::Serif,
+            "sans" => Font::Sans,
+            _ => Font::Book,
+        }
+    }
+    fn key(self) -> &'static str {
+        match self {
+            Font::Book => "book",
+            Font::Serif => "serif",
+            Font::Sans => "sans",
+        }
+    }
+}
+
+/// The faces: the same kind of face on every system (Apple, Windows, Android, most Linux).
+const SERIF: &str = "Charter, \"Iowan Old Style\", Georgia, \"Noto Serif\", \"DejaVu Serif\", serif";
+const SANS: &str = "system-ui, -apple-system, \"Segoe UI Variable Text\", \"Segoe UI\", Roboto, \"Noto Sans\", \"Cantarell\", sans-serif";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Theme {
@@ -34,6 +67,8 @@ impl Default for Settings {
             theme: Theme::Paper,
             justify: true,
             hyphenate: true,
+            font: Font::Book,
+            publisher: true,
         }
     }
 }
@@ -86,14 +121,36 @@ impl Settings {
                 "theme" => out.theme = Theme::parse(v),
                 "justify" => out.justify = v == "1" || v == "true",
                 "hyphenate" => out.hyphenate = v == "1" || v == "true",
+                "font" => out.font = Font::parse(v),
+                "publisher" => out.publisher = v == "1" || v == "true",
                 _ => {}
             }
         }
         out
     }
 
-    /// The CSS variables the reader's stylesheet uses.
+    /// The CSS variables the reader's stylesheet uses, and the chosen face. The page script reads
+    /// the `--r-set-*` values back for its text settings panel, and switches the book's own
+    /// stylesheets off when `--r-set-publisher` is 0.
     pub fn css(&self) -> String {
+        let face = match self.font {
+            Font::Book => String::new(),
+            // Code keeps its fixed-width face.
+            f => format!(
+                "body,body *:not(pre,pre *,code,code *,kbd,samp,tt,[data-r-ui],[data-r-ui] *){{font-family:{}!important;}}",
+                if f == Font::Serif { SERIF } else { SANS }
+            ),
+        };
+        format!(
+            "{vars}:root{{--r-set-font:{font};--r-set-publisher:{publisher};--r-set-justify:{justify};}}{face}",
+            vars = self.variables(),
+            font = self.font.key(),
+            publisher = u8::from(self.publisher),
+            justify = u8::from(self.justify),
+        )
+    }
+
+    fn variables(&self) -> String {
         let (bg, fg, link) = self.theme.colors();
         let p = self.theme.palette();
         format!(
@@ -126,5 +183,18 @@ mod tests {
         assert!(!s.justify);
         assert_eq!(s.margin, Settings::default().margin);
         assert!(s.css().contains("--r-bg:#000000"));
+    }
+
+    #[test]
+    fn font_and_publisher_styles() {
+        let d = Settings::default().css();
+        assert!(d.contains("--r-set-font:book") && d.contains("--r-set-publisher:1") && !d.contains("font-family"));
+        let s = Settings::parse("font=sans;publisher=0;justify=0");
+        let css = s.css();
+        assert!(css.contains("--r-set-font:sans;--r-set-publisher:0;--r-set-justify:0"));
+        assert!(css.contains("font-family:system-ui") && css.contains(":not(pre,pre *,code"));
+        assert!(Settings::parse("font=serif").css().contains("font-family:Charter"));
+        // Unknown faces are the book's.
+        assert_eq!(Settings::parse("font=comic").font, Font::Book);
     }
 }
