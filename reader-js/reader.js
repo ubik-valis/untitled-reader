@@ -186,20 +186,34 @@
       showBar(rects, id);
       return;
     }
-    var x = e.clientX / viewWidth();
-    var forward = rtl ? x < 0.3 : x > 0.7;
-    var back = rtl ? x > 0.7 : x < 0.3;
-    if (forward) next();
-    else if (back) prev();
+    var z = zone(e.clientX);
+    if (z > 0) next();
+    else if (z < 0) prev();
     else post({ type: 'menu' });
   });
 
+  // Where a click turns the page: 1 forward, -1 back, 0 neither (menu). Touch: the outer thirds.
+  // Mouse, with margins wide enough to aim at: only the margins beside the text, so a click or
+  // double-click on the text itself can select words (a desktop habit) instead of turning pages.
+  var pointer = 'touch';
+  document.addEventListener('pointerdown', function (e) { pointer = e.pointerType || 'mouse'; }, true);
+  function zone(clientX) {
+    var w = viewWidth(), lo = 0.3 * w, hi = 0.7 * w;
+    if (pointer === 'mouse') {
+      var cs = getComputedStyle(root);
+      var left = parseFloat(cs.paddingLeft) || 0, right = parseFloat(cs.paddingRight) || 0;
+      if (left >= 48 && right >= 48) { lo = left; hi = w - right; }
+    }
+    var forward = rtl ? clientX < lo : clientX > hi;
+    var back = rtl ? clientX > hi : clientX < lo;
+    return forward ? 1 : back ? -1 : 0;
+  }
+
   // Clicking an edge quickly several times turns several pages; without this the second click
-  // would select a word, and taps are ignored while text is selected.
+  // would select a word there, and taps are ignored while text is selected.
   document.addEventListener('mousedown', function (e) {
     if (e.detail < 2) return;
-    var x = e.clientX / viewWidth();
-    if (x < 0.3 || x > 0.7) e.preventDefault();
+    if (zone(e.clientX) !== 0) e.preventDefault();
   });
 
   var touchX = null;

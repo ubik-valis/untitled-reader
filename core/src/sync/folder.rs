@@ -31,6 +31,22 @@ fn placeholder(path: &Path) -> Option<PathBuf> {
     Some(path.with_file_name(format!(".{name}.icloud")))
 }
 
+/// The cloud app couldn't fetch a file that's only in the cloud right now (offline, paused,
+/// provider not running, or this app isn't allowed to start downloads): try again on a later
+/// sync instead of failing the whole sync. Windows reports these as ERROR_CLOUD_FILE_* (362–405,
+/// OneDrive Files On-Demand); macOS refuses to download a "dataless" file for some processes with
+/// EDEADLK; EAGAIN is a plain "try again".
+fn not_downloaded(e: &std::io::Error) -> bool {
+    let Some(code) = e.raw_os_error() else { return false };
+    if cfg!(windows) {
+        (362..=405).contains(&code)
+    } else if cfg!(target_vendor = "apple") {
+        code == 11 || code == 35 // EDEADLK, EAGAIN
+    } else {
+        code == 11 // EAGAIN
+    }
+}
+
 fn io(e: std::io::Error) -> StoreError {
     match e.kind() {
         ErrorKind::NotFound => StoreError::NotFound,
@@ -66,6 +82,7 @@ impl Store for FolderStore {
         let path = self.path(rel)?;
         match fs::read(&path) {
             Err(e) if e.kind() == ErrorKind::NotFound && placeholder(&path).is_some_and(|p| p.exists()) => Err(StoreError::NotReady),
+            Err(e) if not_downloaded(&e) => Err(StoreError::NotReady),
             r => r.map_err(io),
         }
     }
@@ -108,6 +125,14 @@ impl Store for FolderStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_files_not_downloaded_yet_wait_for_a_later_sync() {
+        let code = if cfg!(windows) { 362 } else { 11 };
+        assert!(not_downloaded(&std::io::Error::from_raw_os_error(code)));
+        assert!(!not_downloaded(&std::io::Error::from(ErrorKind::PermissionDenied)));
+        assert!(!not_downloaded(&std::io::Error::from_raw_os_error(2))); // not found
+    }
     use crate::sync::Replica;
 
     fn temp(name: &str) -> PathBuf {

@@ -62,11 +62,6 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
-      - name: Tag the built commit
-        if: github.event_name == 'workflow_dispatch'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/v${{ needs.version.outputs.number }}" -f sha="$GITHUB_SHA"
       - uses: actions/download-artifact@v4
         with:
           path: dist
@@ -85,5 +80,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v${{ needs.version.outputs.number }}"
-          gh release create "$tag" dist/* --latest --verify-tag --generate-notes \
-            --title "$tag (test build)" --notes-file .github/release-notes.md
+          # The release creates the tag on the built commit (for a pushed tag it exists already).
+          # GitHub refuses that to the workflow's own token when the commit's workflow files differ
+          # from the newest main (workflows changed while the release was building): then say so.
+          if ! gh release create "$tag" dist/* --target "$GITHUB_SHA" --latest --generate-notes \
+            --title "$tag (test build)" --notes-file .github/release-notes.md; then
+            echo "::error::Publishing failed. If GitHub refused to create the tag (HTTP 403), main's workflow files changed after this commit: start the release again from the newest main, or create the tag $tag on $GITHUB_SHA yourself and re-run this job."
+            exit 1
+          fi
