@@ -88,8 +88,9 @@ internal sealed class SettingsPage : Grid
             var upHead = new TextBlock { Text = "Updates", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Palette.Brush(look.Text), Margin = new Thickness(0, 24, 0, 0) };
             AutomationProperties.SetHeadingLevel(upHead, AutomationHeadingLevel.Level2);
             body.Children.Add(upHead);
-            var toggle = new ToggleSwitch { Header = "Check for updates automatically", IsOn = updatesOn, OnContent = "On", OffContent = "Off" };
-            toggle.Toggled += (_, _) => setUpdates(toggle.IsOn);
+            var toggle = new CheckBox { Content = "Check for updates automatically", IsChecked = updatesOn, Foreground = Palette.Brush(look.Text) };
+            toggle.Checked += (_, _) => setUpdates(true);
+            toggle.Unchecked += (_, _) => setUpdates(false);
             body.Children.Add(toggle);
             body.Children.Add(new TextBlock
             {

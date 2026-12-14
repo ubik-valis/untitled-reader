@@ -165,7 +165,36 @@ public sealed class MainWindow : Window
     // ---- Updates (Updater.cs): asked once, then a quiet daily check ----
 
     private readonly Updater updater;
-    private readonly InfoBar updateBar = new() { IsOpen = false, IsClosable = true, Severity = InfoBarSeverity.Informational, Margin = new Thickness(12, 0, 12, 4) };
+    // A plain bar, not InfoBar: like ProgressRing (67db3c4), InfoBar finds no default style in
+    // this self-contained app and stopped the packaged app at start (release test, 2026-12-14).
+    private readonly Border updateBar = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(12, 0, 12, 4), Padding = new Thickness(12, 8, 8, 8), CornerRadius = new CornerRadius(8), BorderThickness = new Thickness(1) };
+    private readonly TextBlock updateText = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
+    private readonly StackPanel updateButtons = new() { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
+
+    private void ShowUpdateBar(string text, Button? action)
+    {
+        if (updateBar.Child is null)
+        {
+            var row = new Grid { ColumnSpacing = 12 };
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(updateText);
+            Grid.SetColumn(updateButtons, 1);
+            row.Children.Add(updateButtons);
+            updateBar.Child = row;
+            AutomationProperties.SetLiveSetting(updateText, AutomationLiveSetting.Polite);
+        }
+        updateBar.Background = Palette.Brush(look.Surface);
+        updateBar.BorderBrush = Palette.Brush(look.Separator);
+        updateText.Foreground = Palette.Brush(look.Text);
+        updateText.Text = text;
+        updateButtons.Children.Clear();
+        if (action is not null) updateButtons.Children.Add(action);
+        var close = new Button { Content = "Close" };
+        close.Click += (_, _) => updateBar.Visibility = Visibility.Collapsed;
+        updateButtons.Children.Add(close);
+        updateBar.Visibility = Visibility.Visible;
+    }
 
     private async Task StartUpdatesAsync()
     {
@@ -176,10 +205,7 @@ public sealed class MainWindow : Window
             state.Save();
             if (from != Updater.CurrentVersion)
             {
-                updateBar.Title = $"Updated to version {Updater.CurrentVersion}";
-                updateBar.Message = "";
-                updateBar.ActionButton = null;
-                updateBar.IsOpen = true;
+                ShowUpdateBar($"Updated to version {Updater.CurrentVersion}.", null);
             }
         }
         if (!Updater.Possible) return;
@@ -211,12 +237,9 @@ public sealed class MainWindow : Window
 
     private void ShowUpdate(string version)
     {
-        updateBar.Title = $"Version {version} is ready";
-        updateBar.Message = "It installs when you close the app.";
         var restart = new Button { Content = "Restart Now" };
         restart.Click += (_, _) => { if (updater.Install(relaunch: true)) { FreeBook(); Application.Current.Exit(); } };
-        updateBar.ActionButton = restart;
-        updateBar.IsOpen = true;
+        ShowUpdateBar($"Version {version} is ready. It installs when you close the app.", restart);
     }
 
     /// <summary>Settings: turn automatic updates on or off, or check now.</summary>
