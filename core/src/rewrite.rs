@@ -115,10 +115,10 @@ fn with_language(text: &str, lang: Option<&str>) -> String {
 pub fn chapter(text: &str, origin: &str, lang: Option<&str>, settings_version: u64) -> String {
     let text = strip_scripts(text);
     // Scripts only from the reader's own folder; nothing from the internet, no plugins,
-    // no frames, no network requests from script.
+    // no frames; script may only read the book itself (footnotes in another file).
     let policy = format!(
         "default-src 'self' data:; script-src {origin}/__reader/; style-src 'self' 'unsafe-inline'; \
-         img-src 'self' data:; font-src 'self' data:; media-src 'self'; connect-src 'none'; \
+         img-src 'self' data:; font-src 'self' data:; media-src 'self'; connect-src 'self'; \
          object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
     );
     let head = format!(
@@ -201,7 +201,7 @@ evil()</script ></body></html>"#;
     fn locks_scripts_to_the_reader() {
         let out = chapter("<html><head><title>x</title></head><body/></html>", ORIGIN, None, 0);
         assert!(out.contains("script-src https://book.local/__reader/;"));
-        assert!(out.contains("connect-src 'none'"));
+        assert!(out.contains("connect-src 'self'"));
         // The book's own styles come between the reader's base style and the settings.
         let base = out.find("reader.css").unwrap();
         let title = out.find("<title>").unwrap();

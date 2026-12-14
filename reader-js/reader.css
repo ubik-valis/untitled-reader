@@ -173,6 +173,11 @@ body mark.r-c-orange, .r-ui .r-c-orange { background-color: rgba(255, 152, 0, 0.
 }
 .r-panel-note { top: 12px; max-height: calc(100vh - 24px); }
 .r-panel-list { top: 12px; bottom: 12px; }
+.r-panel-foot { bottom: 12px; max-height: min(55vh, 520px); }
+.r-foot { display: block; margin: 0 0 8px; font-family: Charter, "Iowan Old Style", Georgia, "Noto Serif", serif; font-size: 17px; line-height: 1.5; }
+/* Back after following a link: small, at the bottom, out of the text's way. */
+.r-back { left: 50%; bottom: 14px; transform: translateX(-50%); padding: 0; border: 0; background: transparent; box-shadow: none; border-radius: 16px; }
+.r-back .r-btn { box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); }
 .r-title { display: block; margin: 0 0 10px; font-size: 19px; font-weight: 650; }
 .r-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 6px; }
 .r-head .r-title { margin: 0 auto 0 0; }

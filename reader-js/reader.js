@@ -8,7 +8,8 @@
      {type:"ready"|"page", page, pages, progression, ms}   page shown (progression = page/pages)
      {type:"boundary", dir:"next"|"prev"}                  turn past the chapter's first/last page
      {type:"menu"}                                         tap in the middle of the page
-     {type:"link", href}                                   link to another file of the book
+     {type:"link", href}                                   link to another file of the book (also
+                                                           Back after a jump: href ends in #rp=…)
      {type:"external", href}                               link out of the book (ask before opening)
      {type:"annotations", op, …}    a highlight, note or bookmark changed: pass the whole message
                                     to the core (rc_annotations) and the answer to
@@ -105,14 +106,147 @@
     return el ? pageOf(el) : 0;
   }
 
+  // ---- Back after a jump, and footnotes in a pop-up ----
+
+  var backStack = [];      // pages in this chapter to go back to
+  var backAway = null;     // {href} of the place in another chapter to go back to
+  var backBtn = null;
+  var turnsSinceJump = 0;
+  var OPS = 'http://www.idpf.org/2007/ops';
+
+  // Follows a link inside the book, remembering where the reader was so Back can return.
+  function follow(a) {
+    if (a.pathname === location.pathname && a.hash) {
+      backStack.push(page);
+      backAway = null;
+      show(target(a.hash));
+      showBack();
+    } else {
+      try {
+        sessionStorage.setItem('r-back', JSON.stringify({ href: location.pathname.replace(/^\//, '') + '#rp=' + progression(), at: Date.now() }));
+      } catch (err) { /* storage off: no Back, the link still works */ }
+      post({ type: 'link', href: a.pathname.replace(/^\//, '') + a.hash });
+    }
+  }
+
+  function showBack() {
+    turnsSinceJump = 0;
+    if (!backBtn) {
+      backBtn = el('div', 'r-ui r-back');
+      backBtn.setAttribute('data-r-ui', '');
+      backBtn.appendChild(button('\u2190 Back', 'r-btn r-primary', goBack, 'Back to where you were'));
+      root.appendChild(backBtn);
+    }
+    backBtn.style.display = '';
+  }
+
+  function hideBack() {
+    if (backBtn) backBtn.style.display = 'none';
+    backStack = [];
+    backAway = null;
+  }
+
+  function goBack() {
+    if (backStack.length) {
+      show(backStack.pop());
+      if (!backStack.length) hideBack();
+    } else if (backAway) {
+      var href = backAway.href;
+      hideBack();
+      post({ type: 'link', href: href });
+    } else {
+      hideBack();
+    }
+  }
+
+  // Back stays for a few page turns after a jump, then goes away by itself.
+  function turned() {
+    if (backBtn && backBtn.style.display !== 'none' && ++turnsSinceJump > 3) hideBack();
+  }
+
+  // Arrived here by a link from another chapter: offer the way back.
+  function arrived() {
+    var raw = null;
+    try { raw = sessionStorage.getItem('r-back'); sessionStorage.removeItem('r-back'); } catch (err) { return; }
+    if (!raw) return;
+    var b;
+    try { b = JSON.parse(raw); } catch (err) { return; }
+    if (!b || !b.href || Date.now() - b.at > 30000) return;
+    backAway = { href: b.href };
+    showBack();
+  }
+
+  function epubType(n) {
+    return ((n.getAttributeNS && n.getAttributeNS(OPS, 'type')) || n.getAttribute('epub:type') || '') + ' ' + (n.getAttribute('role') || '');
+  }
+
+  // A link to a footnote: marked as one, or a short number or sign set as a superscript.
+  function noteRef(a) {
+    if (!a.hash) return false;
+    if (/noteref/.test(epubType(a))) return true;
+    var t = a.textContent.replace(/\s+/g, '');
+    if (!t || t.length > 5 || !/^[\[(]?([0-9]{1,3}|[a-z]|[*\u2020\u2021\u00a7]{1,3})[\])]?$/i.test(t)) return false;
+    return !!(a.closest('sup') || a.querySelector('sup') || /^(super|sup)/.test(getComputedStyle(a).verticalAlign));
+  }
+
+  // The note's text: the block the link points to, without its links back to the text.
+  function noteText(doc, id, refId) {
+    var t = doc.getElementById(id) || (doc.getElementsByName ? doc.getElementsByName(id)[0] : null);
+    if (!t) return null;
+    var block = /^(aside|li|p|div|dd|dt|section|blockquote|td|footer)$/i.test(t.localName) ? t
+      : (t.closest('aside,li,p,div,dd,section,td') || t);
+    var c = block.cloneNode(true);
+    var links = c.querySelectorAll('a');
+    for (var i = 0; i < links.length; i++) {
+      var l = links[i];
+      var h = l.getAttribute('href') || '';
+      var txt = l.textContent.replace(/\s+/g, '');
+      if (/backlink/.test(epubType(l)) || /^[\u21a9\u2191\u21b5\u2934\u23ce^]+\ufe0e?$/.test(txt) || (refId && h.indexOf('#' + refId) >= 0 && !/[0-9]/.test(txt))) l.remove();
+    }
+    var parts = [];
+    var blocks = c.querySelectorAll('p,li,dd,blockquote');
+    if (blocks.length) { for (var j = 0; j < blocks.length; j++) parts.push(blocks[j].textContent); }
+    else parts.push(c.textContent);
+    parts = parts.map(function (x) { return x.replace(/\s+/g, ' ').trim(); }).filter(Boolean);
+    return parts.length ? parts : null;
+  }
+
+  function openFootnote(a) {
+    var id = decodeURIComponent(a.hash.slice(1));
+    var refId = a.id || (a.parentElement && a.parentElement.id) || '';
+    var fallback = function () { follow(a); };
+    var present = function (parts) {
+      if (!parts) { fallback(); return; }
+      var p = openPanel('foot', 'Footnote');
+      p.appendChild(el('h2', 'r-title', 'Note ' + a.textContent.replace(/\s+/g, '').replace(/^[\[(]|[\])]$/g, '')));
+      for (var i = 0; i < parts.length && i < 40; i++) p.appendChild(el('p', 'r-foot', parts[i]));
+      var row = el('div', 'r-row');
+      row.appendChild(button('Go to note', 'r-btn', function () { closePanel(); follow(a); }));
+      row.appendChild(button('Close', 'r-btn r-primary', closePanel));
+      p.appendChild(row);
+      var first = row.lastChild;
+      if (first && first.focus) first.focus();
+    };
+    if (a.pathname === location.pathname) { present(noteText(document, id, refId)); return; }
+    if (!window.fetch || !window.DOMParser) { fallback(); return; }
+    fetch(a.href.split('#')[0]).then(function (r) { return r.ok ? r.text() : Promise.reject(); }).then(function (text) {
+      var parser = new DOMParser();
+      var doc = parser.parseFromString(text, 'application/xhtml+xml');
+      if (doc.getElementsByTagName('parsererror').length) doc = parser.parseFromString(text, 'text/html');
+      present(noteText(doc, id, refId));
+    }).catch(fallback);
+  }
+
   function next() {
     hideBar();
+    turned();
     if (page < pages - 1) show(page + 1);
     else post({ type: 'boundary', dir: 'next' });
   }
 
   function prev() {
     hideBar();
+    turned();
     if (page > 0) show(page - 1);
     else post({ type: 'boundary', dir: 'prev' });
   }
@@ -129,6 +263,7 @@
     started = true;
     measure();
     show(target(location.hash), 'ready');
+    arrived();
     // Pictures and fonts that arrive later change the number of pages; follow them, keeping
     // the place. (The body's own size doesn't change when columns are added, so watching it is
     // not enough.) All of these are events: nothing runs while nothing happens.
@@ -161,10 +296,10 @@
       var href = a.getAttribute('href');
       if (/^[a-z][a-z0-9+.-]*:/i.test(href) && a.href.indexOf(location.origin) !== 0) {
         post({ type: 'external', href: a.href });
-      } else if (a.pathname === location.pathname && a.hash) {
-        show(target(a.hash));
+      } else if (noteRef(a)) {
+        openFootnote(a);
       } else {
-        post({ type: 'link', href: a.pathname.replace(/^\//, '') + a.hash });
+        follow(a);
       }
       return;
     }
@@ -240,6 +375,7 @@
     }
     if (ui(e.target)) return;
     if (e.key === 'Escape' && bar && bar.style.display !== 'none') { hideBar(); return; }
+    if (e.key === 'Backspace' && backBtn && backBtn.style.display !== 'none') { e.preventDefault(); goBack(); return; }
     var k = e.key;
     if (k === 'ArrowRight') { rtl ? prev() : next(); }
     else if (k === 'ArrowLeft') { rtl ? next() : prev(); }
