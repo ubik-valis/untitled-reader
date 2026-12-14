@@ -75,6 +75,7 @@ jobs:
         # So the README can link .../releases/latest/download/<name> and always get the newest file.
         run: |
           cd dist
+          rm -f ./*-store.msix ./*-store.msixbundle   # Store packages are unsigned: submitted by hand, not downloads
           for f in UntitledReader-${{ needs.version.outputs.number }}-*; do mv "$f" "UntitledReader-${f#UntitledReader-${{ needs.version.outputs.number }}-}"; done
           ls
       - name: Checksums

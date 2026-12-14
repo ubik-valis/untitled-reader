@@ -188,11 +188,58 @@ jobs:
             & $iscc /Q "/DAppVersion=${{ inputs.version }}" "/DArch=$a" "/DSourceDir=..\..\out\win-$a" packaging\windows\UntitledReader.iss
             if ($LASTEXITCODE -ne 0) { throw "installer failed" }
           }
+      - name: Microsoft Store packages (MSIX)
+        if: inputs.package
+        shell: pwsh
+        # Unsigned: the Store signs them. Identity from repository variables once the app is reserved
+        # in Partner Center (MSIX_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_DISPLAY); placeholders until then.
+        env:
+          MSIX_NAME: ${{ vars.MSIX_NAME || 'UntitledReader.Placeholder' }}
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER || 'CN=Untitled Reader Placeholder' }}
+          MSIX_PUBLISHER_DISPLAY: ${{ vars.MSIX_PUBLISHER_DISPLAY || 'Untitled Reader contributors' }}
+        run: |
+          New-Item -ItemType Directory -Force store | Out-Null
+          ./packaging/windows/build-msix.ps1 -Version ${{ inputs.version }} -Out store `
+            -Name $env:MSIX_NAME -Publisher $env:MSIX_PUBLISHER -PublisherDisplay $env:MSIX_PUBLISHER_DISPLAY
+      - name: MSIX test install (signed with a throwaway test certificate, never shipped)
+        if: inputs.package
+        shell: powershell
+        env:
+          MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER || 'CN=Untitled Reader Placeholder' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkg = Get-ChildItem store -Filter *-windows-x64-store.msix | Select-Object -First 1
+          Copy-Item $pkg.FullName test.msix
+          $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject $env:MSIX_PUBLISHER -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddDays(1)
+          Export-Certificate -Cert $cert -FilePath test.cer | Out-Null
+          Import-Certificate -FilePath test.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople | Out-Null
+          $signtool = (Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\10.*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1).FullName
+          & $signtool sign /fd SHA256 /sha1 $cert.Thumbprint test.msix
+          if ($LASTEXITCODE -ne 0) { throw "signing the test copy failed" }
+          Add-AppxPackage -Path test.msix
+          $app = Get-AppxPackage | Where-Object { $_.Publisher -eq $env:MSIX_PUBLISHER } | Select-Object -First 1
+          Write-Host "installed $($app.PackageFullName)"
+          Start-Process "shell:AppsFolder\$($app.PackageFamilyName)!App"
+          Start-Sleep 15
+          $p = Get-Process UntitledReader -ErrorAction SilentlyContinue
+          $log = "$env:LOCALAPPDATA\Packages\$($app.PackageFamilyName)\LocalCache\Local\UntitledReader\crash.log"
+          if (Test-Path $log) { Get-Content $log }
+          Get-WinEvent -FilterHashtable @{LogName='Application'; ProviderName='.NET Runtime','Application Error'; StartTime=(Get-Date).AddMinutes(-2)} -ErrorAction SilentlyContinue | Select-Object -First 3 | ForEach-Object { $_.Message }
+          if (-not $p) { throw "The packaged app did not stay running" }
+          Write-Host "The packaged app is running (pid $($p.Id))"
+          $p | Stop-Process -Force
+          Remove-AppxPackage $app.PackageFullName
       - uses: actions/upload-artifact@v4
         if: inputs.package
         with:
           name: windows
           path: dist/*
+      # For submitting to the Microsoft Store by hand; not part of the GitHub release downloads.
+      - uses: actions/upload-artifact@v4
+        if: inputs.package
+        with:
+          name: windows-store
+          path: store/*
 
   linux:
     name: Linux (${{ matrix.arch }})
