@@ -223,6 +223,37 @@ pub fn show_preferences(shared: &Shared) {
     note.set_margin_top(8);
     note.add_css_class("dim-label");
     body.append(&note);
+    if crate::update::possible() {
+        let heading = gtk::Label::new(Some("Updates"));
+        heading.set_xalign(0.0);
+        heading.add_css_class("heading");
+        heading.set_accessible_role(gtk::AccessibleRole::Heading);
+        heading.set_margin_top(16);
+        body.append(&heading);
+        let toggle = gtk::CheckButton::with_label("Check for updates automatically");
+        toggle.set_active(shared.1.borrow().state.update_auto == Some(true));
+        let s = shared.clone();
+        toggle.connect_toggled(move |b| {
+            {
+                let mut r = s.1.borrow_mut();
+                r.state.update_auto = Some(b.is_active());
+                r.state.save();
+            }
+            if b.is_active() {
+                crate::check_updates(&s, true);
+            }
+        });
+        body.append(&toggle);
+        let hint = gtk::Label::new(Some(&format!(
+            "Version {}. Once a day the app asks GitHub for a newer version (GitHub sees your internet address and the app's version). Updates are checked against the app's signature and install when you close the app.",
+            crate::update::version()
+        )));
+        hint.set_xalign(0.0);
+        hint.set_wrap(true);
+        hint.set_max_width_chars(44);
+        hint.add_css_class("dim-label");
+        body.append(&hint);
+    }
     dialog.set_child(Some(&body));
     let escape = gtk::EventControllerKey::new();
     let d = dialog.clone();

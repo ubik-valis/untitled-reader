@@ -57,7 +57,7 @@ pub struct LibraryUi {
     shelves: gtk::ListBox,
     segments: gtk::Box,
     segment_buttons: Vec<(Shelf, gtk::ToggleButton)>,
-    content: gtk::Box,
+    pub content: gtk::Box,
     pub search: gtk::SearchEntry,
     continue_slot: gtk::Box,
     /// Covers in rows; a plain grid, so every cover is one Tab and arrow-key stop.

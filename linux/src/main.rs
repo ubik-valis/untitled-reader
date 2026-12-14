@@ -10,6 +10,7 @@ mod look;
 mod message;
 mod state;
 mod sync;
+mod update;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -135,6 +136,83 @@ fn main() -> glib::ExitCode {
     let app = gtk::Application::builder().application_id(APP_ID).build();
     app.connect_activate(build);
     app.run()
+}
+
+/// Updates (update.rs): asked once; then a quiet daily check, a notice, install on close.
+fn start_updates(shared: &Shared) {
+    if !update::possible() {
+        return;
+    }
+    if let Some(v) = update::pending() {
+        update_ready(shared, &v);
+        return;
+    }
+    if shared.1.borrow().state.update_auto.is_none() {
+        let dialog = gtk::AlertDialog::builder()
+            .message("Check for updates automatically?")
+            .detail("Once a day, Untitled Reader asks GitHub (where it is published) whether there is a new version. GitHub sees your internet address and the app's version; nothing else is sent. A new version downloads in the background, is checked against the app's signature, and installs when you close the app.\n\nYou can change this any time in Preferences.")
+            .buttons(["Not Now", "Check Automatically"])
+            .cancel_button(0)
+            .default_button(1)
+            .build();
+        let s = shared.clone();
+        dialog.choose(Some(&shared.0.window), gio::Cancellable::NONE, move |answer| {
+            let yes = matches!(answer, Ok(1));
+            {
+                let mut r = s.1.borrow_mut();
+                r.state.update_auto = Some(yes);
+                r.state.save();
+            }
+            if yes {
+                check_updates(&s, true);
+            }
+        });
+    } else {
+        check_updates(shared, false);
+    }
+}
+
+/// Checks if it's on and a day has passed (or `now`).
+pub(crate) fn check_updates(shared: &Shared, now: bool) {
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    {
+        let mut r = shared.1.borrow_mut();
+        if r.state.update_auto != Some(true) || (!now && stamp.saturating_sub(r.state.update_checked) < 24 * 3600) {
+            return;
+        }
+        r.state.update_checked = stamp;
+        r.state.save();
+    }
+    let s = shared.clone();
+    update::check_in_background(move |v| update_ready(&s, &v));
+}
+
+fn update_ready(shared: &Shared, version: &str) {
+    let toast = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    toast.add_css_class("update-bar");
+    toast.set_margin_top(8);
+    toast.set_margin_start(12);
+    toast.set_margin_end(12);
+    let label = gtk::Label::new(Some(&format!("Version {version} is ready. It installs when you close the app.")));
+    label.set_hexpand(true);
+    label.set_xalign(0.0);
+    label.set_wrap(true);
+    toast.append(&label);
+    let restart = gtk::Button::with_label("Restart Now");
+    let s = shared.clone();
+    restart.connect_clicked(move |_| {
+        s.1.borrow().state.save();
+        if update::install()
+            && let Ok(exe) = std::env::current_exe()
+        {
+            let _ = std::process::Command::new(exe).spawn();
+        }
+        if let Some(a) = s.0.window.application() {
+            a.quit();
+        }
+    });
+    toast.append(&restart);
+    shared.0.lib.content.prepend(&toast);
 }
 
 fn books_folder() -> PathBuf {
@@ -312,8 +390,13 @@ fn build(app: &gtk::Application) {
     let s = shared.clone();
     window.connect_close_request(move |_| {
         s.1.borrow().state.save();
+        // A downloaded update goes in place as the app closes: the next start is the new version.
+        if update::pending().is_some() {
+            update::install();
+        }
         glib::Propagation::Proceed
     });
+    start_updates(&shared);
 
     let s = shared.clone();
     window.connect_is_active_notify(move |w| {

@@ -268,7 +268,7 @@ jobs:
       - name: Package
         if: inputs.package
         run: |
-          cargo build --manifest-path linux/Cargo.toml --release
+          UR_VERSION=${{ inputs.version }} cargo build --manifest-path linux/Cargo.toml --release
           name=UntitledReader-${{ inputs.version }}-linux-${{ matrix.arch }}
           mkdir -p "pkg/$name/bin" "pkg/$name/share/applications" "pkg/$name/share/untitled-reader" dist
           cp linux/target/release/untitled-reader "pkg/$name/bin/"

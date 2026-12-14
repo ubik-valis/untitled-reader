@@ -140,6 +140,10 @@ pub struct State {
     /// By book file name, like `positions`.
     pub read: HashMap<String, ReadRecord>,
     pub sync: SyncSettings,
+    /// Automatic updates (update.rs): None until the person has been asked.
+    pub update_auto: Option<bool>,
+    /// When updates were last checked (seconds since 1970).
+    pub update_checked: u64,
 }
 
 impl Default for State {
@@ -151,6 +155,8 @@ impl Default for State {
             positions: HashMap::new(),
             read: HashMap::new(),
             sync: SyncSettings::default(),
+            update_auto: None,
+            update_checked: 0,
         }
     }
 }
@@ -212,6 +218,8 @@ impl State {
                 "sync.folder" => s.sync.folder = v.to_string(),
                 "sync.url" => s.sync.url = v.to_string(),
                 "sync.user" => s.sync.user = v.to_string(),
+                "update.auto" => s.update_auto = v.parse().ok(),
+                "update.checked" => s.update_checked = v.parse().unwrap_or(0),
                 _ => {
                     if let Some(id) = k.strip_prefix("read.")
                         && let Some(r) = ReadRecord::parse(v)
@@ -246,6 +254,9 @@ impl State {
             if !v.is_empty() && one_line(v) {
                 out.push_str(&format!("sync.{k}={v}\n"));
             }
+        }
+        if let Some(a) = self.update_auto {
+            out.push_str(&format!("update.auto={a}\nupdate.checked={}\n", self.update_checked));
         }
         let mut ids: Vec<_> = self.positions.keys().collect();
         ids.sort();
