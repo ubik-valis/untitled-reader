@@ -79,6 +79,7 @@ final class SyncManager {
             case .off: break
             }
         }
+        startAutomaticICloud()
     }
 
     // MARK: Values from the reader
@@ -140,12 +141,49 @@ final class SyncManager {
                     return
                 }
                 self.defaults.set(bookmark, forKey: Self.bookmarkKey)
+                let same = folder.standardizedFileURL.path == url.standardizedFileURL.path
+                self.defaults.set(same ? "" : folder.lastPathComponent, forKey: Self.subfolderKey)
                 self.folderName = folder.lastPathComponent
                 self.folderPath = folder.standardizedFileURL.path
                 self.mode = .folder
                 self.placeSaved("folder:" + folder.standardizedFileURL.path)
             }
         }
+    }
+
+    // MARK: iCloud without setup
+
+    private static let automaticKey = "sync.icloud.automatic"
+    /// The Sync folder in the app's own iCloud space, when iCloud is on and the app is signed
+    /// for it. Set once found; stays nil on builds without iCloud.
+    @ObservationIgnored private var automaticFolder: URL?
+    /// Sync runs in the app's own iCloud space, chosen without asking.
+    var usesAutomaticICloud: Bool { mode == .folder && defaults.bool(forKey: Self.automaticKey) }
+
+    /// Sync on Apple devices needs no setup: with iCloud on, a device that never chose a place
+    /// uses the app's own iCloud space, and so does one that chose a folder in iCloud Drive
+    /// (same cloud, and now every Apple device meets there). Any other choice is kept.
+    func startAutomaticICloud() {
+        guard let core else { return }
+        Task.detached(priority: .utility) {
+            guard let container = FileManager.default.url(forUbiquityContainerIdentifier: nil) else { return }
+            let folder = container.appendingPathComponent("Documents/Sync", isDirectory: true)
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard core.checkFolder(folder.path).ok else { return }
+            await MainActor.run { self.adoptAutomatic(folder) }
+        }
+    }
+
+    private func adoptAutomatic(_ folder: URL) {
+        automaticFolder = folder
+        let neverChosen = defaults.object(forKey: "sync.mode") == nil
+        let inICloudDrive = mode == .folder && (folderPath ?? "").contains("/Mobile Documents/com~apple~CloudDocs")
+        guard usesAutomaticICloud || neverChosen || inICloudDrive else { return }
+        defaults.set(true, forKey: Self.automaticKey)
+        folderName = "iCloud"
+        folderPath = folder.standardizedFileURL.path
+        if mode != .folder { mode = .folder }
+        placeSaved("icloud:app")
     }
 
     /// Makes the Reader folder if asked, runs the connection test and makes the bookmark, all
@@ -155,7 +193,15 @@ final class SyncManager {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         var folder = url
-        if makeReaderFolder {
+        let fm = FileManager.default
+        // Sync keeps its own folder and never mixes its files with the person's books: a folder
+        // that is a sync folder is used as it is; one holding a sync folder (iCloud Drive with
+        // "Untitled Reader Sync" in it) uses that; anything else that isn't empty gets a
+        // "Reader" folder inside.
+        let children = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
+        if !isSyncFolder(url), let existing = children.first(where: isSyncFolder) {
+            folder = existing
+        } else if !isSyncFolder(url) && (makeReaderFolder || !children.isEmpty) {
             folder = url.appendingPathComponent("Reader", isDirectory: true)
             do {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -166,13 +212,32 @@ final class SyncManager {
         let check = core.checkFolder(folder.path)
         guard check.ok else { return (check, nil, nil) }
         do {
-            return (check, folder, try folder.bookmarkData(options: options))
+            // The bookmark is for the folder the person picked (the one the system opened to the
+            // app); the sync folder inside it is kept as a path under it.
+            return (check, folder, try url.bookmarkData(options: options))
         } catch {
             return (.failure("This folder can't be used: \(error.localizedDescription)"), nil, nil)
         }
     }
 
-    private func resolveFolder() -> URL? {
+    /// A sync folder has the core's "devices" folder in it.
+    nonisolated private static func isSyncFolder(_ url: URL) -> Bool {
+        var dir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: url.appendingPathComponent("devices").path, isDirectory: &dir) && dir.boolValue
+    }
+
+    /// Book files directly in a folder: such a folder is someone's library, not a sync folder.
+    nonisolated static func holdsBooks(_ url: URL) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+        let kinds: Set<String> = ["epub", "pdf", "mobi", "azw3", "azw", "cbz", "fb2"]
+        return names.contains { kinds.contains(URL(fileURLWithPath: $0.replacingOccurrences(of: ".icloud", with: "")).pathExtension.lowercased()) }
+    }
+
+    private func resolveFolder() -> URL? { resolvePlace()?.sync }
+
+    /// The folder the person picked (opened to the app) and the sync folder in it.
+    private func resolvePlace() -> (picked: URL, sync: URL)? {
+        if usesAutomaticICloud { return automaticFolder.map { ($0, $0) } }
         guard let data = defaults.data(forKey: Self.bookmarkKey) else { return nil }
         #if os(macOS)
         let options: URL.BookmarkResolutionOptions = [.withSecurityScope]
@@ -180,8 +245,13 @@ final class SyncManager {
         let options: URL.BookmarkResolutionOptions = []
         #endif
         var stale = false
-        return try? URL(resolvingBookmarkData: data, options: options, relativeTo: nil, bookmarkDataIsStale: &stale)
+        guard let picked = try? URL(resolvingBookmarkData: data, options: options, relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        let sub = defaults.string(forKey: Self.subfolderKey) ?? ""
+        return (picked, sub.isEmpty ? picked : picked.appendingPathComponent(sub, isDirectory: true))
     }
+
+    /// The sync folder's name inside the picked folder ("" when it is the picked folder).
+    private static let subfolderKey = "sync.folder.sub"
 
     // MARK: WebDAV
 
@@ -224,6 +294,7 @@ final class SyncManager {
     /// After a place passed its test and was saved: if it differs from the last one, this
     /// device's entries go up to it again (join_library); then sync.
     private func placeSaved(_ place: String) {
+        if !place.hasPrefix("icloud:") { defaults.set(false, forKey: Self.automaticKey) }
         let previous = defaults.string(forKey: Self.placeKey)
         defaults.set(place, forKey: Self.placeKey)
         if let previous, previous != place {
@@ -323,13 +394,17 @@ final class SyncManager {
         case .off:
             return
         case .folder:
-            guard let folder = resolveFolder() else {
+            guard let (picked, folder) = resolvePlace() else {
                 status = "Choose a folder to sync with."
                 return
             }
             job = {
-                let scoped = folder.startAccessingSecurityScopedResource()
-                defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+                let scoped = picked.startAccessingSecurityScopedResource()
+                defer { if scoped { picked.stopAccessingSecurityScopedResource() } }
+                // Set up before sync made its own folder: never write into someone's books.
+                if SyncManager.holdsBooks(folder) {
+                    return .failure("This folder holds your books. Choose it again, or iCloud Drive, and sync makes its own folder there.")
+                }
                 return core.runFolder(folder.path)
             }
         case .webdav:
@@ -386,6 +461,7 @@ final class SyncManager {
     func turnOff() {
         libraryChanged = false
         mode = .off
+        defaults.set(false, forKey: Self.automaticKey)
         status = "Sync is off."
     }
 
