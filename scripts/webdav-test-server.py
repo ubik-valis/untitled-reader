@@ -26,6 +26,9 @@ class Dav(BaseHTTPRequestHandler):
     def reply(self, status, body=b"", ctype="application/octet-stream"):
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
+        # One request per connection, said out loud: without it a client may send the next request
+        # on a connection this server has already closed ("response ended prematurely" on Windows).
+        self.send_header("Connection", "close")
         if body:
             self.send_header("Content-Type", ctype)
         self.end_headers()
