@@ -108,3 +108,12 @@ Newest first. Not legal advice.
 | Copying | "Copy as Markdown" puts the book's notes on the clipboard only when the person taps it. | — | Fine. |
 | Quotes | Highlights keep up to 2000 characters of the book's text, for the person's own use; exports are personal copies. | UrhG § 53 (private copy) | Fine for personal use; no sharing feature. |
 | Linux | The Linux app now keeps its local sync state open with sync off, as the other apps do, so notes work without sync; turning sync on is still needed before anything leaves the computer. | Local-first | Fine. |
+
+## 2026-12-14: Microsoft Store package (MSIX)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Distribution | CI builds MSIX packages for the Microsoft Store (`packaging/windows/build-msix.ps1`). They are unsigned; the Store signs them on submission, which is what lets them past SmartScreen and Smart App Control. | — | Owner creates the Partner Center account, reserves the name (after the trademark check) and submits. |
+| Capabilities | Only `runFullTrust` (a normal desktop app, as the setup.exe). No camera, microphone, location, contacts or other access. | Data minimisation | Fine. |
+| CI test certificate | The CI signs a copy with a self-signed certificate made during the run, only to test-install it on the runner; it's never stored or shipped. | No secrets in git | Fine. |
+| Store listing | Needs a privacy policy URL, age rating answers and listing text. Drafts kept in the owner's planning notes for approval. | CLAUDE.md §1 legal texts, names; § 5 DDG | Waiting for the owner. Other companies' names appear only to say which cloud folders work. |
