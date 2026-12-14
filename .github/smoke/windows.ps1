@@ -173,7 +173,6 @@ Press 'Contents' 731 24; Shot 'contents'
 Press 'Yellow highlight'; Shot 'highlighted'
 [W]::Click(450, 380); Start-Sleep 1
 Press 'Bookmark page'; Shot 'bookmarked'
-[W]::Click(450, 380); Start-Sleep 1
 Press 'Notes and highlights'; Shot 'notes-list' 3
 [W]::Key(0x1B); Shot 'notes-closed'
 [W]::Click(30, 380); [W]::Click(30, 380); [W]::Click(30, 380); Shot 'back-three'
