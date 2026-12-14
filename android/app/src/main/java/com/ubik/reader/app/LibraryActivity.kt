@@ -542,16 +542,16 @@ class LibraryActivity : Activity(), Sync.Listener {
         // Glass: the background takes the colour of the book being read.
         glass?.let { g ->
             val book = current ?: entries.firstOrNull()
-            if (book != null) tintFrom(book, g) else g.tint = look.accent
+            if (book != null) tintFrom(book, g) else g.blobColor = look.accent
         }
         columns = 0
         layoutGrid()
     }
 
     private fun tintFrom(e: Entry, g: GlassBackground) {
-        g.tint = Covers.cached(e.key)?.let(Covers::averageColor) ?: Covers.plainColor(e.title)
+        g.blobColor = Covers.cached(e.key)?.let(Covers::averageColor) ?: Covers.plainColor(e.title)
         val href = e.cover ?: return
-        Covers.load(e.key, e.file.path, href, dp(COVER_WIDTH) * 2) { b -> if (b != null) g.tint = Covers.averageColor(b) }
+        Covers.load(e.key, e.file.path, href, dp(COVER_WIDTH) * 2) { b -> if (b != null) g.blobColor = Covers.averageColor(b) }
     }
 
     /** As many columns of covers as fit (each at least [COVER_WIDTH] dp, 18 dp apart), at least two. */

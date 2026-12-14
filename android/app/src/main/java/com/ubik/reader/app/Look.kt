@@ -216,10 +216,10 @@ fun Activity.showAppearance(look: Look, changed: () -> Unit) {
  * The Glass look's background on Android, which has no blur behind windows: the look's
  * background with soft blobs of the current book's cover colour (STYLE.md, "Four looks").
  */
-class GlassBackground(private val base: Int, tint: Int) : Drawable() {
+class GlassBackground(private val base: Int, blobColor: Int) : Drawable() {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
-    var tint: Int = tint
+    var blobColor: Int = blobColor
         set(value) {
             field = value
             invalidateSelf()
@@ -237,7 +237,7 @@ class GlassBackground(private val base: Int, tint: Int) : Drawable() {
 
     private fun blob(canvas: Canvas, x: Float, y: Float, radius: Float, alpha: Int) {
         if (radius <= 0f) return
-        paint.shader = RadialGradient(x, y, radius, withAlpha(tint, alpha), withAlpha(tint, 0), Shader.TileMode.CLAMP)
+        paint.shader = RadialGradient(x, y, radius, withAlpha(blobColor, alpha), withAlpha(blobColor, 0), Shader.TileMode.CLAMP)
         canvas.drawCircle(x, y, radius, paint)
     }
 

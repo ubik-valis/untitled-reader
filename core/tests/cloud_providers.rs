@@ -238,6 +238,10 @@ impl World {
         let dir = temp(&format!("{name}-{}-{seed}", profile.name.replace(' ', "")));
         let mut w = World { dir, profile, chaos, rng: Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1), cloud: Cloud::new(), trash: vec![], devices: vec![], foreign: BTreeMap::new(), clock: NOW };
         for h in profile.housekeeping {
+            // Windows has no names with control characters (iCloud's `Icon\r` exists only on a Mac).
+            if cfg!(windows) && h.contains('\r') {
+                continue;
+            }
             w.foreign.insert((*h).to_string(), b"client data".to_vec());
             w.cloud.insert((*h).to_string(), b"client data".to_vec());
         }
