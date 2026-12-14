@@ -117,3 +117,9 @@ Newest first. Not legal advice.
 | Capabilities | Only `runFullTrust` (a normal desktop app, as the setup.exe). No camera, microphone, location, contacts or other access. | Data minimisation | Fine. |
 | CI test certificate | The CI signs a copy with a self-signed certificate made during the run, only to test-install it on the runner; it's never stored or shipped. | No secrets in git | Fine. |
 | Store listing | Needs a privacy policy URL, age rating answers and listing text. Drafts kept in the owner's planning notes for approval. | CLAUDE.md §1 legal texts, names; § 5 DDG | Waiting for the owner. Other companies' names appear only to say which cloud folders work. |
+
+## 2026-12-14: Code signing policy (SignPath Foundation application)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Code signing | `docs/CODE-SIGNING.md` describes what would be signed, team roles, MFA and the privacy statement SignPath requires. It says we're applying; nothing is signed yet. | Honest metadata (UWG § 5), CLAUDE.md §3 (no secrets in git) | The owner applies; the API token goes only into a GitHub secret set by the owner. Publisher shown would be "SignPath Foundation". |
