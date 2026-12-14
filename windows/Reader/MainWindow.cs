@@ -951,6 +951,7 @@ public sealed class MainWindow : Window
         try
         {
             // A book in a cloud folder may download first: never on the UI thread.
+            CoreBook.Pace = state.Pace;
             book = await Task.Run(() => CoreBook.Open(path));
         }
         catch (Exception e)
@@ -1253,6 +1254,7 @@ public sealed class MainWindow : Window
                 pages = Math.Max(1, m.pages ?? 1);
                 progression = m.progression ?? 0;
                 (chapterText.Text, statusText.Text) = book.Status(spine, page, pages, progression);
+                state.Pace = CoreBook.Pace;
                 var finished = spine >= book.Spine.Count - 1 && page >= pages - 1;
                 state.Positions[bookId] = new Position(spine, progression, book.TotalProgression(spine, progression),
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), finished, chapterText.Text);
@@ -1356,6 +1358,8 @@ public sealed class State
     public bool? ThemeChosen { get; set; }
     /// <summary>The last page theme seen in sync, so only a newly picked one is applied.</summary>
     public string? SyncedTheme { get; set; }
+    /// <summary>The reading speed for "time left" (CoreBook.Pace): "words per minute|turns".</summary>
+    public string Pace { get; set; } = "";
 
     /// <summary>Older files have no ThemeChosen: a theme other than the old default counts as picked.</summary>
     [JsonIgnore]

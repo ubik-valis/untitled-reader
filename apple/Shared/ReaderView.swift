@@ -32,6 +32,7 @@ struct ReaderView: View {
     var body: some View {
         BookWebView(model: model)
             .background(background)
+            .onDisappear { model.stopKeepingAwake() }
             // The footer has its own fixed strip, so the page never runs under it and showing
             // the controls doesn't resize the page (which would lay the chapter out again).
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.background(background) }

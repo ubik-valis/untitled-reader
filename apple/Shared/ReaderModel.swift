@@ -60,6 +60,7 @@ final class ReaderModel {
     var status: BookStatus { book.status(spine: spine, page: page, pages: pages, progression: progression) }
 
     func start() {
+        CoreBook.pace = UserDefaults.standard.string(forKey: "pace") ?? ""
         // The synced position is the newest from any device, this one included.
         let synced = SyncManager.shared.syncedPosition(key: syncKey)
         let saved = synced.map { Positions.Saved(spine: $0.spine, progression: $0.progression) } ?? Positions.position(for: bookID)
@@ -102,6 +103,32 @@ final class ReaderModel {
         webView.evaluateJavaScript("reader.textSize(\(step < 0 ? -1 : 1))")
     }
 
+    // ---- Keep the screen on while reading (iPhone, iPad) ----
+    // Each page turn keeps it on for 10 more minutes; then the usual auto-lock applies again.
+    #if os(iOS)
+    @ObservationIgnored private var awakeUntil: Task<Void, Never>?
+    #endif
+
+    private func keepAwake() {
+        #if os(iOS)
+        UIApplication.shared.isIdleTimerDisabled = true
+        awakeUntil?.cancel()
+        awakeUntil = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(600))
+            if !Task.isCancelled { UIApplication.shared.isIdleTimerDisabled = false }
+        }
+        #endif
+    }
+
+    /// The reader closed: the screen locks as usual again.
+    func stopKeepingAwake() {
+        #if os(iOS)
+        awakeUntil?.cancel()
+        awakeUntil = nil
+        UIApplication.shared.isIdleTimerDisabled = false
+        #endif
+    }
+
     func showSearch() {
         showsControls = false
         webView.evaluateJavaScript("reader.search()")
@@ -138,6 +165,9 @@ final class ReaderModel {
             pages = max(1, m.pages ?? 1)
             progression = m.progression ?? 0
             Positions.save(spine: spine, progression: progression, for: bookID)
+            // The reading speed the status line learnt so far (one turn behind; fine).
+            UserDefaults.standard.set(CoreBook.pace, forKey: "pace")
+            if m.type == "page" { keepAwake() }
             // Only turning pages counts as reading: "ready" repeats where the book opened, and
             // stamping that as new could override a newer position from another device.
             if m.type == "page" || movedThere {

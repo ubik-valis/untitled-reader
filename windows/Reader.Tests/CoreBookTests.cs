@@ -108,7 +108,14 @@ public class CoreBookTests
         using var book = CoreBook.Open(Sample);
         var (chapter, status) = book.Status(1, 3, 12, 0.5);
         Assert.Equal("Chapter 2", chapter);
-        Assert.StartsWith("Page 4 of 12 · ", status);
+        // Until the reading speed is learnt, pages left in the chapter (then time left).
+        Assert.Matches(@"^(8 pages|\d+ min|\d+ h( \d+ min)?|Less than a minute) left in chapter · \d+%$", status);
+        // The speed is kept by the app as text and given back.
+        var pace = CoreBook.Pace;
+        Assert.Matches(@"^\d+\.\d\|\d+$", pace);
+        CoreBook.Pace = "250.0|9";
+        Assert.Equal("250.0|9", CoreBook.Pace);
+        CoreBook.Pace = pace;
         Assert.Equal(new[] { "Paper", "Sepia", "Night", "Nordic" }, ThemeStyle.All.Select(t => t.Label));
         Assert.All(Enum.GetValues<Theme>(), t => Assert.NotNull(ThemeStyle.Of(t)));
         Assert.Equal(Theme.Nordic, ThemeStyle.FromKey("nordic"));

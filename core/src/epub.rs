@@ -69,6 +69,18 @@ pub struct Book {
     settings: RwLock<Settings>,
     /// Goes up with every settings change; see `rewrite::chapter_with`.
     settings_version: std::sync::atomic::AtomicU64,
+    /// The page last shown in the status line and when (crate::pace learns from the turns).
+    seen: std::sync::Mutex<Option<Seen>>,
+    /// Each chapter's "words" (crate::pace::words_in), counted when first needed.
+    words: std::sync::Mutex<Vec<Option<f64>>>,
+}
+
+#[derive(Clone, Copy)]
+struct Seen {
+    spine: usize,
+    page: i64,
+    pages: i64,
+    at: std::time::Instant,
 }
 
 fn parse(text: &str) -> Result<Document<'_>, Error> {
@@ -237,6 +249,8 @@ impl Book {
             origin: origin.trim_end_matches('/').to_string(),
             settings: RwLock::new(Settings::default()),
             settings_version: std::sync::atomic::AtomicU64::new(0),
+            seen: std::sync::Mutex::new(None),
+            words: std::sync::Mutex::new(Vec::new()),
         })
     }
 
@@ -344,15 +358,74 @@ impl Book {
         String::new()
     }
 
-    /// What the status line under the page shows, as JSON: `{"chapter":…,"status":…}`.
+    /// What the status line under the page shows, as JSON: `{"chapter":…,"status":…}`. The apps
+    /// ask for it whenever the page changes; a page turned forward also teaches the reading
+    /// speed (crate::pace), so the line can say how long the chapter still takes.
     pub fn status_json(&self, spine_index: usize, page: i64, pages: i64, progression: f64) -> String {
-        let total = self.total_progression(spine_index, progression);
+        self.status_json_at(spine_index, page, pages, progression, std::time::Instant::now())
+    }
+
+    /// As `status_json`, at a given time (tests).
+    pub fn status_json_at(&self, spine_index: usize, page: i64, pages: i64, progression: f64, now: std::time::Instant) -> String {
+        let (chapter, status) = self.status_at(spine_index, page, pages, progression, now);
         let mut out = String::from("{\"chapter\":");
-        crate::json::string(&mut out, &self.chapter_title(spine_index));
+        crate::json::string(&mut out, &chapter);
         out.push_str(",\"status\":");
-        crate::json::string(&mut out, &crate::style::status_line(page, pages, total));
+        crate::json::string(&mut out, &status);
         out.push('}');
         out
+    }
+
+    /// As `status_json`, for Rust apps: the chapter's name and the status line.
+    pub fn status(&self, spine_index: usize, page: i64, pages: i64, progression: f64) -> (String, String) {
+        self.status_at(spine_index, page, pages, progression, std::time::Instant::now())
+    }
+
+    fn status_at(&self, spine_index: usize, page: i64, pages: i64, progression: f64, now: std::time::Instant) -> (String, String) {
+        self.note_page(spine_index, page, pages, now);
+        let total = self.total_progression(spine_index, progression);
+        let left = self.chapter_words(spine_index) * (1.0 - progression.clamp(0.0, 1.0));
+        let minutes = crate::pace::current().minutes(left);
+        (self.chapter_title(spine_index), crate::style::status_line(page, pages, total, minutes))
+    }
+
+    /// A page shown: if it is the one after the page shown before (in the same layout, or the
+    /// first page of the next chapter), the time between them is one reading sample.
+    fn note_page(&self, spine: usize, page: i64, pages: i64, now: std::time::Instant) {
+        let mut seen = self.seen.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(s) = *seen {
+            if (s.spine, s.page, s.pages) == (spine, page, pages) {
+                return; // the same page again (the app redrew): keep when it was first shown
+            }
+            let next_in_chapter = s.spine == spine && s.pages == pages && page == s.page + 1;
+            let next_chapter = spine == s.spine + 1 && page == 0 && s.page == s.pages - 1;
+            if next_in_chapter || next_chapter {
+                let words = self.chapter_words(s.spine) / s.pages.max(1) as f64;
+                crate::pace::observe(words, now.saturating_duration_since(s.at).as_secs_f64());
+            }
+        }
+        *seen = Some(Seen { spine, page, pages, at: now });
+    }
+
+    /// A chapter's "words" (crate::pace::words_in); 0 when it can't be read.
+    pub fn chapter_words(&self, spine: usize) -> f64 {
+        if spine >= self.meta.spine.len() {
+            return 0.0;
+        }
+        if let Some(Some(n)) = self.words.lock().unwrap_or_else(|p| p.into_inner()).get(spine) {
+            return *n;
+        }
+        let n = self
+            .archive
+            .read(&self.meta.spine[spine].href, MAX_FILE)
+            .map(|b| crate::pace::words_in(&crate::search::chapter_text(&String::from_utf8_lossy(&b))))
+            .unwrap_or(0.0);
+        let mut words = self.words.lock().unwrap_or_else(|p| p.into_inner());
+        if words.len() < self.meta.spine.len() {
+            words.resize(self.meta.spine.len(), None);
+        }
+        words[spine] = Some(n);
+        n
     }
 
     /// Where a spine item is in the whole book, from 0 to 1, given how far into it the reader is.

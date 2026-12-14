@@ -90,6 +90,17 @@ final class CoreBook: @unchecked Sendable {
 
     /// The status line for a place: the chapter's title and "Page 4 of 54 · 27%" (the same
     /// wording on every platform; it comes from the core).
+    /// This device's reading speed for "time left" (learnt by the core from page turns), kept in
+    /// UserDefaults between launches. Never sent anywhere.
+    static var pace: String {
+        get {
+            guard let p = rc_pace_get() else { return "" }
+            defer { rc_string_free(p) }
+            return String(cString: p)
+        }
+        set { rc_pace_set(newValue) }
+    }
+
     func status(spine: Int, page: Int, pages: Int, progression: Double) -> BookStatus {
         guard let json = rc_book_status_json(handle, UInt32(max(0, spine)), Int64(page), Int64(pages), progression) else {
             return BookStatus(chapter: "", status: "")

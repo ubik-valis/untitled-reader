@@ -211,6 +211,21 @@ pub unsafe extern "C" fn rc_update_check(text: *const u8, len: usize, sig: *cons
 }
 
 /// Whether this build can update itself (a signing key is built in).
+/// This device's reading speed (crate::pace), for the app to keep: free with `rc_string_free`.
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_pace_get() -> *mut c_char {
+    guard(ptr::null_mut(), || string_out(crate::pace::get()))
+}
+
+/// The reading speed the app kept (from `rc_pace_get`); anything unreadable starts afresh.
+///
+/// # Safety
+/// `pace` is null or a valid NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_pace_set(pace: *const c_char) {
+    guard((), || crate::pace::set(unsafe { str_in(pace) }.unwrap_or("")))
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rc_update_enabled() -> bool {
     guard(false, || crate::update::key().is_some())

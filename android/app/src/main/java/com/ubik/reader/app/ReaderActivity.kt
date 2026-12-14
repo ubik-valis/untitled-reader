@@ -85,6 +85,7 @@ class ReaderActivity : Activity(), Sync.Listener {
         )
         // The library lists the most recently read first.
         prefs.edit().putLong("opened.$bookId", System.currentTimeMillis()).apply()
+        Core.paceSet(prefs.getString("pace", null) ?: "")
         book.apply(settings)
 
         val debuggable = applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0
@@ -157,6 +158,22 @@ class ReaderActivity : Activity(), Sync.Listener {
             load(startSpine.coerceIn(0, book.spine.size - 1), "rp=$startProgression")
             movedThere = false
         }
+    }
+
+    // ---- Keep the screen on while reading: each page turn keeps it on for 10 more minutes ----
+    private val awake = android.os.Handler(android.os.Looper.getMainLooper())
+    private val sleepAgain = Runnable { window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }
+
+    private fun keepAwake() {
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        awake.removeCallbacks(sleepAgain)
+        awake.postDelayed(sleepAgain, 10 * 60 * 1000L)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        awake.removeCallbacks(sleepAgain)
+        sleepAgain.run()
     }
 
     override fun onDestroy() {
@@ -359,8 +376,10 @@ class ReaderActivity : Activity(), Sync.Listener {
     }
 
     private fun updateFooter() {
+        // Asking for the status line also teaches the reading speed (core pace.rs): keep it.
         val (chapter, status) = book.status(spine, page, pages, progression)
-        getSharedPreferences("reader", Context.MODE_PRIVATE).edit().putString("chapter.$bookId", chapter).apply()
+        getSharedPreferences("reader", Context.MODE_PRIVATE).edit()
+            .putString("chapter.$bookId", chapter).putString("pace", Core.paceGet() ?: "").apply()
         chapterView.text = chapter
         statusView.text = status
         statusRow.contentDescription = "$chapter, $status"
@@ -394,6 +413,7 @@ class ReaderActivity : Activity(), Sync.Listener {
                     .apply()
                 // Only a real page change goes to the other devices, not opening the book.
                 if (m.optString("type") == "page" || movedThere) Sync.set(positionKey, Sync.positionValue(spine, progression))
+                if (m.optString("type") == "page") keepAwake()
                 updateFooter()
                 if (m.optString("type") == "ready") annotations("""{"op":"list"}""")
                 if (!firstPageLogged && m.optString("type") == "ready") {

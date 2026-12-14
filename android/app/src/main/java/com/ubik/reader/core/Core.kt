@@ -61,6 +61,10 @@ object Core {
     /** The position key for a book: its own identifier, else its file name. */
     external fun syncBookKey(identifier: String, fileName: String): String?
 
+    /** This device's reading speed for "time left" ("wpm|turns"), learnt from page turns. Kept in the app's preferences; never sent. */
+    external fun paceGet(): String?
+    external fun paceSet(pace: String)
+
     /**
      * Syncs with a WebDAV server, sending each request through [bridge] on this thread. Blocks:
      * call it off the main thread. Returns JSON, see session.rs `Outcome::json`.

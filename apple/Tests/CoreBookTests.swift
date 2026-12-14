@@ -31,7 +31,14 @@ import Testing
         let book = try sample()
         let s = book.status(spine: 1, page: 3, pages: 12, progression: 0.5)
         #expect(s.chapter == "Chapter 2")
-        #expect(s.status.hasPrefix("Page 4 of 12 · "))
+        // Until the reading speed is learnt, pages left in the chapter (then time left).
+        #expect(s.status.hasPrefix("8 pages left in chapter · ") || s.status.contains("left in chapter · "))
+        let pace = CoreBook.pace
+        CoreBook.pace = "250.0|9"
+        #expect(CoreBook.pace == "250.0|9")
+        CoreBook.pace = "nonsense"
+        #expect(CoreBook.pace == "0.0|0")
+        CoreBook.pace = pace
         #expect(ThemeStyle.all.map(\.label) == ["Paper", "Sepia", "Night", "Nordic"])
         #expect(ThemeStyle.all.map(\.key) == ReadingSettings.Theme.allCases.map(\.rawValue))
         #expect(ThemeStyle.of(.night).accent == "#e8956b")

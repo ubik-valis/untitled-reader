@@ -15,6 +15,7 @@ pub mod ffi_sync;
 #[cfg(feature = "jni")]
 mod jni;
 pub mod json;
+pub mod pace;
 pub mod make_epub;
 pub mod reading;
 pub mod style;

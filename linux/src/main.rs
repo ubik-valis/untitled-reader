@@ -608,6 +608,7 @@ fn alert(shared: &Shared, title: &str, detail: &str) {
 
 fn open_book(shared: &Shared, path: &Path) {
     let started = std::time::Instant::now();
+    reader_core::pace::set(&shared.1.borrow().state.pace);
     let book = match Book::open_path(&path.to_string_lossy(), ORIGIN) {
         Ok(b) => Arc::new(b),
         Err(e) => return alert(shared, "Can't open the book", &e.to_string()),
@@ -780,12 +781,14 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
                     record_in(&mut r.sync, &key, &position_value(spine as u32, p));
                 }
                 let total = r.book.as_ref().map(|b| b.total_progression(spine, p)).unwrap_or(0.0);
-                let chapter = r.book.as_ref().map(|b| b.chapter_title(spine)).unwrap_or_default();
+                // The status line also teaches the reading speed for "time left" (core pace.rs).
+                let (chapter, status) = r.book.as_ref().map(|b| b.status(spine, r.page, r.pages, p)).unwrap_or_default();
+                r.state.pace = reader_core::pace::get();
                 let last = r.book.as_ref().map_or(0, |b| b.meta.spine.len().saturating_sub(1));
                 let finished = spine >= last && r.page + 1 >= r.pages;
                 let id = r.book_id.clone();
                 r.state.read.insert(id, state::ReadRecord { when: now_secs(), total, finished, chapter: chapter.clone() });
-                (chapter, reader_core::style::status_line(r.page, r.pages, total))
+                (chapter, status)
             };
             shared.0.chapter.set_text(&text.0);
             shared.0.status.set_text(&text.1);

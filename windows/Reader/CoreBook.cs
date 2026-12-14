@@ -30,6 +30,10 @@ internal static partial class Native
     internal static partial double TotalProgression(IntPtr book, uint spineIndex, double progression);
     [LibraryImport(Lib, EntryPoint = "rc_book_status_json")]
     internal static partial IntPtr StatusJson(IntPtr book, uint spineIndex, long page, long pages, double progression);
+    [LibraryImport(Lib, EntryPoint = "rc_pace_get")]
+    internal static partial IntPtr PaceGet();
+    [LibraryImport(Lib, EntryPoint = "rc_pace_set", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial void PaceSet(string pace);
     [LibraryImport(Lib, EntryPoint = "rc_book_search", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial IntPtr Search(IntPtr book, string query);
     [LibraryImport(Lib, EntryPoint = "rc_themes_json")] internal static partial IntPtr ThemesJson();
@@ -119,6 +123,20 @@ public sealed class CoreBook : IDisposable
         Native.TotalProgression(handle, (uint)Math.Max(0, spine), progression);
 
     /// <summary>The chapter's title and the status line ("Page 4 of 54 · 27%"), from the core.</summary>
+    /// <summary>This device's reading speed for "time left", learnt by the core from page turns;
+    /// kept in the state file between launches, never sent anywhere.</summary>
+    public static string Pace
+    {
+        get
+        {
+            var p = Native.PaceGet();
+            if (p == IntPtr.Zero) return "";
+            try { return Marshal.PtrToStringUTF8(p) ?? ""; }
+            finally { Native.StringFree(p); }
+        }
+        set => Native.PaceSet(value);
+    }
+
     /// <summary>Searches the whole book: JSON for the page's reader.searchResults, or null. Slow for long books: call it off the UI thread.</summary>
     public string? SearchJson(string query)
     {

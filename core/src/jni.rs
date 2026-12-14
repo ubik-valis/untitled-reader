@@ -278,6 +278,17 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncJoinLibrary(_: 
     })
 }
 
+/// Time left: this device's reading speed (crate::pace), for the app to keep, and back.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_paceGet(env: *mut JNIEnv, _: jclass) -> jstring {
+    guard(ptr::null_mut(), || unsafe { new_string(env, &crate::pace::get()) })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_paceSet(env: *mut JNIEnv, _: jclass, pace: jstring) {
+    guard((), || crate::pace::set(&unsafe { get_string(env, pace) }.unwrap_or_default()))
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_syncBookKey(env: *mut JNIEnv, _: jclass, identifier: jstring, file: jstring) -> jstring {
     guard(ptr::null_mut(), || {

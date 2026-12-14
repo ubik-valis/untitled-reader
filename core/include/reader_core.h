@@ -54,6 +54,12 @@ char *rc_book_search(const RcBook *book, const char *query);
 char *rc_update_check(const uint8_t *text, size_t len, const char *sig, const char *current, const char *file);
 /* Whether this build can update itself (a signing key is built in). */
 bool rc_update_enabled(void);
+
+/* Time left: this device's reading speed ("wpm|turns"), learnt from page turns while the
+   status line is asked for. Keep it between launches: rc_pace_get (free with rc_string_free)
+   when the reader closes, rc_pace_set at launch. Never sent anywhere. */
+char *rc_pace_get(void);
+void rc_pace_set(const char *pace);
 /* Whether a downloaded file has the expected SHA-256 (hex). */
 bool rc_update_file_matches(const char *path, const char *sha256);
 

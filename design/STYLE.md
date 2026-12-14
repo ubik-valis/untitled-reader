@@ -119,7 +119,7 @@ It marks buttons, the selected theme and focus. Colour never carries meaning alo
 │              the page                    │
 │                                          │
 │  ‹   A−   [Paper|Sepia|Night|Nordic]   A+  › │  bottom bar  (shown with the top bar)
-│ Chapter 12             Page 4 of 54 · 27% │  status line (always)
+│ Chapter 12   12 min left in chapter · 27% │  status line (always)
 └──────────────────────────────────────────┘
 ```
 
@@ -127,8 +127,10 @@ It marks buttons, the selected theme and focus. Colour never carries meaning alo
   (mirrored for right-to-left books), swipe, or use the arrow and Page keys.
 - **Middle tap** shows or hides both bars together. Bars use the theme's *Bars* colour, the
   book title in *Text*, and buttons in *Accent*.
-- **Status line:** chapter title on the left, `Page 4 of 54 · 27%` on the right (from the
-  core), small type in the *Status line* colour, 24 px from the sides, never covering text.
+- **Status line:** chapter title on the left, `12 min left in chapter · 27%` on the right (from
+  the core), small type in the *Status line* colour, 24 px from the sides, never covering text.
+  The time comes from this device's reading speed, learnt from page turns (core `pace.rs`, kept
+  on the device only); until five turns were seen it says `3 pages left in chapter · 27%`.
 - **Theme** is a four-way choice (Paper, Sepia, Night, Nordic), not a cycling button, so the current
   one is always visible.
 - **Text size** steps by 1 px between 12 and 40 (default 19).

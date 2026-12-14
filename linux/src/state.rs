@@ -136,6 +136,8 @@ pub struct State {
     /// What the page's "Aa" panel sent ("font_size=…;font=…;…"); empty until someone changes
     /// it there, and then `font_size` is only the old setting.
     pub typography: String,
+    /// The reading speed for "time left" (core pace.rs): "words per minute|turns". Never sent.
+    pub pace: String,
     /// The page theme picked in the reader; `None` follows the look ([`Look::page`]).
     pub theme: Option<Theme>,
     pub appearance: Appearance,
@@ -154,6 +156,7 @@ impl Default for State {
         State {
             font_size: 19,
             typography: String::new(),
+            pace: String::new(),
             theme: None,
             appearance: Appearance::Automatic,
             positions: HashMap::new(),
@@ -218,6 +221,7 @@ impl State {
             match k {
                 "font_size" => s.font_size = v.parse().unwrap_or(19).clamp(12, 40),
                 "theme" => s.theme = Theme::ALL.into_iter().find(|t| t.key() == v),
+                "pace" => s.pace = reader_core::pace::Pace::parse(v).to_text(),
                 "typography" => {
                     if State::valid_typography(v) {
                         s.typography = v.to_string();
@@ -254,6 +258,9 @@ impl State {
 
     pub fn serialize(&self) -> String {
         let mut out = format!("font_size={}\n", self.font_size);
+        if !self.pace.is_empty() && self.pace != reader_core::pace::Pace::NEW.to_text() {
+            out.push_str(&format!("pace={}\n", self.pace));
+        }
         if !self.typography.is_empty() {
             out.push_str(&format!("typography={}\n", self.typography));
         }
@@ -429,6 +436,11 @@ mod tests {
         }
         // Nothing saved: nothing written.
         assert!(!State::default().serialize().contains("typography"));
+        assert!(!State::default().serialize().contains("pace"));
+        // The reading speed is kept; a broken one is a new reader.
+        let s = State { pace: "231.5|12".into(), ..State::default() };
+        assert_eq!(State::parse(&s.serialize()).pace, "231.5|12");
+        assert_eq!(State::parse("pace=fast\n").pace, "0.0|0");
     }
 
     #[test]

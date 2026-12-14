@@ -84,13 +84,21 @@ impl Theme {
     }
 }
 
-/// The status line under the page, the same on every platform: `Page 4 of 54 · 27%`.
-/// `page` counts from 0; `total` is how far through the whole book, 0 to 1.
-pub fn status_line(page: i64, pages: i64, total: f64) -> String {
+/// The status line under the page, the same on every platform: `12 min left in chapter · 27%`,
+/// or while the reading speed is still being learnt (`minutes_left` None)
+/// `3 pages left in chapter · 27%`. `page` counts from 0 in the chapter's `pages`; `total` is how
+/// far through the whole book, 0 to 1.
+pub fn status_line(page: i64, pages: i64, total: f64, minutes_left: Option<f64>) -> String {
     let pages = pages.max(1);
-    let page = page.clamp(0, pages - 1) + 1;
+    let left = pages - 1 - page.clamp(0, pages - 1);
     let percent = if total.is_finite() { (total.clamp(0.0, 1.0) * 100.0).round() as i64 } else { 0 };
-    format!("Page {page} of {pages} · {percent}%")
+    let first = match minutes_left.filter(|m| m.is_finite()) {
+        _ if left == 0 => "Last page in chapter".to_string(),
+        Some(m) => format!("{} left in chapter", crate::pace::duration(m)),
+        None if left == 1 => "1 page left in chapter".to_string(),
+        None => format!("{left} pages left in chapter"),
+    };
+    format!("{first} · {percent}%")
 }
 
 /// All themes with their names and colours, as JSON, for the apps' theme pickers and chrome.
@@ -301,9 +309,13 @@ mod tests {
 
     #[test]
     fn status_line_reads_the_same_everywhere() {
-        assert_eq!(status_line(3, 54, 0.274), "Page 4 of 54 · 27%");
-        assert_eq!(status_line(0, 0, f64::NAN), "Page 1 of 1 · 0%");
-        assert_eq!(status_line(99, 10, 2.0), "Page 10 of 10 · 100%");
+        assert_eq!(status_line(3, 54, 0.274, None), "50 pages left in chapter · 27%");
+        assert_eq!(status_line(8, 10, 0.5, None), "1 page left in chapter · 50%");
+        assert_eq!(status_line(0, 0, f64::NAN, None), "Last page in chapter · 0%");
+        assert_eq!(status_line(99, 10, 2.0, Some(3.0)), "Last page in chapter · 100%");
+        assert_eq!(status_line(3, 54, 0.274, Some(12.4)), "12 min left in chapter · 27%");
+        assert_eq!(status_line(3, 54, 0.274, Some(0.3)), "Less than a minute left in chapter · 27%");
+        assert_eq!(status_line(3, 54, 0.274, Some(f64::INFINITY)), "50 pages left in chapter · 27%");
     }
 
     #[test]

@@ -138,3 +138,10 @@ Newest first. Not legal advice.
 | Installing | A download installs only if its SHA-256 matches the list, and the list's Ed25519 signature matches the public key built into the core. It installs when the app closes ("Restart Now" installs at once). Owner decided: install on next start with a notice. | Security (CRA: secure updates), UWG (transparency) | Fine. Store builds (Microsoft Store, App Store) never update themselves (Apple 2.5.2). |
 | Cryptography | Signature check with `ed25519-dalek` and `sha2` (BSD-3/MIT/Apache, vetted). Used only to authenticate updates, not to encrypt data. | Export compliance, CLAUDE.md crypto rule | Owner approved a vetted library. Authentication only, so the apps stay exempt (`ITSAppUsesNonExemptEncryption = NO`); revisit with end-to-end encryption. |
 | Signing key | Made by the owner with `scripts/make-update-key.sh`: the private key goes only into the GitHub secret `UPDATE_SIGNING_KEY` and the owner's Keychain; the public key into `core/src/update_key.txt`. Without it, releases offer no update and the apps never check. | No secrets in git | Waiting for the owner to run the script. |
+
+## 2026-12-14: Time left and keeping the screen on
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Data on the device | The status line learns a reading speed (words per minute and a count of page turns, e.g. `231.5|12`) from the time between forward page turns, to say "12 min left in chapter". Stored only in the app's own settings on this device; not synced, not sent, no per-book or per-time log. | DSGVO (data minimisation), CLAUDE.md §2 (no dark patterns) | Fine: a single number, needed for the feature. No goals, streaks or nudges on the line. **Owner to decide:** whether the privacy policy lists it next to reading positions (it never leaves the device). |
+| Screen | iPhone/iPad and Android keep the screen on for 10 minutes after each page turn while a book is open, then the usual auto-lock applies; closing the book or leaving the app stops it at once. | CLAUDE.md §2 (healthy design, battery) | Fine. Desktop apps leave the system's display sleep alone. |
