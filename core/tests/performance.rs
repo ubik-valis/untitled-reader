@@ -137,3 +137,46 @@ fn tidying_up_hundreds_of_files() {
     assert!(removed >= 250);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+#[ignore]
+fn a_book_with_five_thousand_highlights() {
+    use reader_core::annotations::{self, New};
+    let d = temp("highlights");
+    let store = FolderStore::new(d.join("cloud"));
+    let s = Session::open(d.join("a.txt"), "a").unwrap();
+    let now = 1_765_000_000_000;
+    let mut slowest = Duration::ZERO;
+    let t = Instant::now();
+    for i in 0..5_000u64 {
+        let n = New {
+            spine: (i % 40) as u32,
+            start: i * 50,
+            end: i * 50 + 30,
+            progression: 0.5,
+            quote: format!("quote number {i} from a long book"),
+            color: "yellow".into(),
+            note: if i % 5 == 0 { format!("a note on {i}") } else { String::new() },
+            ..Default::default()
+        };
+        let one = Instant::now();
+        annotations::add(&s, "id:big", &n, now + i).unwrap();
+        slowest = slowest.max(one.elapsed());
+    }
+    budget("add 5,000 highlights", t.elapsed(), 6_000);
+    budget("slowest single highlight", slowest, 100);
+    budget("list 5,000 highlights", best(3, || annotations::list(&s, "id:big").len()), 500);
+    let t = Instant::now();
+    let answer = annotations::apply(&s, None, "id:big", 7, r#"{"op":"list"}"#, now + 10_000);
+    budget("the page's list answer for one chapter", t.elapsed(), 300);
+    assert!(answer.contains("quote number 7 "));
+    let t = Instant::now();
+    assert!(matches!(s.run(&store, now + 20_000), Outcome::Done(_)));
+    budget("first sync of 5,000 highlights", t.elapsed(), 4_000);
+    let b = Session::open(d.join("b.txt"), "b").unwrap();
+    let t = Instant::now();
+    assert!(matches!(b.run(&store, now + 30_000), Outcome::Done(_)));
+    budget("a new device reads 5,000 highlights", t.elapsed(), 4_000);
+    assert_eq!(annotations::list(&b, "id:big").len(), 5_000);
+    let _ = std::fs::remove_dir_all(&d);
+}

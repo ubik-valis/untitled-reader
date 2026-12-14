@@ -1,0 +1,164 @@
+/* End-to-end tests of the page script, run by scripts/e2e-page-tests.py in headless Chrome.
+   Loaded before reader.js on chapters served through the core by core/examples/e2e_server.rs,
+   which plays the app: highlight messages go to the core, and /__test/sync hands them to a
+   second device through a sync folder. Results go to /__test/result. Test-only. */
+(function () {
+  'use strict';
+  var msgs = [];
+  var failures = [];
+  var passed = 0;
+  var spine = /ch2/.test(location.pathname) ? 1 : 0;
+
+  function log(s) { fetch('/__test/log', { method: 'POST', body: String(s) }); }
+
+  // The app's side of the bridge.
+  window.chrome = window.chrome || {};
+  window.chrome.webview = {
+    postMessage: function (s) {
+      var m = JSON.parse(s);
+      msgs.push(m);
+      if (m.type === 'annotations') {
+        var body = JSON.stringify(m);
+        fetch('/__test/bridge?spine=' + spine, { method: 'POST', body: body })
+          .then(function (r) { return r.text(); })
+          .then(function (t) { window.reader.annotations(JSON.parse(t)); });
+      }
+    }
+  };
+
+  function ok(cond, name, detail) {
+    if (cond) passed++;
+    else failures.push(name + (detail !== undefined ? ' (' + detail + ')' : ''));
+  }
+  function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  async function until(fn, ms) {
+    var end = Date.now() + (ms || 3000);
+    while (Date.now() < end) { if (fn()) return true; await wait(25); }
+    return false;
+  }
+  function last(type) {
+    for (var i = msgs.length - 1; i >= 0; i--) if (msgs[i].type === type) return msgs[i];
+    return null;
+  }
+  function state() { return JSON.parse(window.reader.state()); }
+  function clickAt(x, y) {
+    var t = document.elementFromPoint(x, y) || document.body;
+    t.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, clientX: x, clientY: y, view: window }));
+  }
+  function visible(el) { return !!el && el.style.display !== 'none' && el.getClientRects().length > 0; }
+
+  async function run() {
+    if (!(await until(function () { return last('ready'); }, 5000))) { failures.push('no ready message'); return; }
+    var ready = last('ready');
+    ok(ready.pages >= 4, 'a long chapter has several pages', ready.pages);
+    ok(ready.page === 0 && ready.progression === 0, 'opens at the start');
+    ok(typeof ready.ms === 'number' && ready.ms < 3000, 'ready quickly (ms since load)', ready.ms);
+
+    // Security: the book's own script and inline handler never ran.
+    ok(window.__evil === undefined, "the book's script did not run");
+    ok(window.__evil2 === undefined, "the book's inline handler did not run");
+
+    // Turning pages: keys, taps, and the chapter edges.
+    window.reader.next();
+    ok(state().page === 1 && last('page').page === 1, 'next() turns a page');
+    window.reader.prev();
+    ok(state().page === 0, 'prev() turns back');
+    window.reader.prev();
+    ok(last('boundary') && last('boundary').dir === 'prev', 'before the first page asks for the previous chapter');
+    var w = window.innerWidth, h = window.innerHeight;
+    clickAt(w * 0.9, h / 2);
+    ok(state().page === 1, 'a tap on the right turns forward', state().page);
+    clickAt(w * 0.1, h / 2);
+    ok(state().page === 0, 'a tap on the left turns back', state().page);
+    var menus = msgs.filter(function (m) { return m.type === 'menu'; }).length;
+    clickAt(w * 0.5, h * 0.75);
+    ok(msgs.filter(function (m) { return m.type === 'menu'; }).length === menus + 1, 'a tap in the middle opens the controls');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    ok(state().page === 1, 'the right arrow key turns a page');
+    window.reader.goTo(0.5);
+    var mid = state();
+    ok(Math.abs(mid.progression - 0.5) < 0.2, 'goTo(0.5) lands mid-chapter', mid.progression);
+    window.reader.goTo(1);
+    window.reader.next();
+    ok(last('boundary').dir === 'next', 'past the last page asks for the next chapter');
+    window.reader.goTo(0);
+
+    // Footnote in the same file.
+    document.getElementById('ref1').click();
+    var pop = document.querySelector('.r-panel-foot');
+    ok(pop && /whiteness of the whale/.test(pop.textContent), 'same-file footnote shows in a pop-up', pop && pop.textContent);
+    ok(pop && !/↩/.test(pop.textContent), 'the link back is left out of the pop-up');
+    ok(state().page === 0, 'opening a footnote does not move the page');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ok(!document.querySelector('.r-panel-foot'), 'Escape closes the footnote');
+
+    // Footnote in another file (read through the page rules: connect-src 'self').
+    document.getElementById('ref2').click();
+    ok(await until(function () { return document.querySelector('.r-panel-foot'); }), 'other-file footnote opens');
+    pop = document.querySelector('.r-panel-foot');
+    ok(pop && /kept in another file/.test(pop.textContent), 'other-file footnote text', pop && pop.textContent);
+    var close = pop && pop.querySelector('.r-primary');
+    if (close) close.click();
+
+    // A link within the chapter, then Back.
+    document.getElementById('jump').click();
+    var far = state().page;
+    ok(far > 0, 'an internal link jumps forward', far);
+    var back = document.querySelector('.r-back');
+    ok(visible(back), 'Back appears after a jump');
+    back.querySelector('button').click();
+    ok(state().page === 0, 'Back returns to the page before the jump', state().page);
+    ok(!visible(back), 'Back goes away after use');
+
+    // A link to another chapter goes to the app and leaves the way back.
+    document.getElementById('other').click();
+    var link = last('link');
+    ok(link && /ch2\.xhtml#top$/.test(link.href), 'a link to another chapter goes to the app', link && link.href);
+    var stored = JSON.parse(sessionStorage.getItem('r-back') || 'null');
+    ok(stored && /ch1\.xhtml#rp=/.test(stored.href), 'the way back is kept for the next chapter');
+    sessionStorage.removeItem('r-back');
+
+    // Highlight: select words, pick yellow; the core stores it; a second device gets it.
+    var p = document.getElementById('hl');
+    var text = p.firstChild;
+    var i = text.data.indexOf('harbour lamp');
+    var range = document.createRange();
+    range.setStart(text, i);
+    range.setEnd(text, i + 'harbour lamp'.length);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new Event('selectionchange'));
+    ok(await until(function () { return visible(document.querySelector('.r-bar')); }), 'the colour bar appears over a selection');
+    var yellow = document.querySelector('.r-bar [aria-label="Yellow highlight"]') || document.querySelector('.r-bar .r-swatch');
+    ok(!!yellow, 'the yellow swatch is there');
+    if (yellow) yellow.click();
+    ok(await until(function () { return document.querySelector('mark[data-ann]'); }), 'the highlight is drawn after the core stores it');
+    var mark = document.querySelector('mark[data-ann]');
+    ok(mark && mark.textContent === 'harbour lamp', 'the highlight covers the selected words', mark && mark.textContent);
+    var synced = await (await fetch('/__test/sync')).text();
+    ok(/^yellow\|harbour lamp\|$/m.test(synced), 'a second device receives the highlight through sync', synced);
+
+    // Notes list.
+    window.reader.notebook();
+    var list = document.querySelector('.r-panel-list');
+    ok(list && /harbour lamp/.test(list.textContent), 'the notes list shows the highlight');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    // Performance: turning 200 pages back and forth stays fast.
+    var t0 = performance.now();
+    for (var k = 0; k < 100; k++) { window.reader.next(); window.reader.prev(); }
+    var per = (performance.now() - t0) / 200;
+    ok(per < 8, 'a page turn takes under 8 ms', per.toFixed(2) + ' ms');
+  }
+
+  function finish() {
+    var result = failures.length ? 'FAIL ' + passed + ' passed, ' + failures.length + ' failed:\n- ' + failures.join('\n- ') : 'PASS ' + passed + ' checks';
+    fetch('/__test/result', { method: 'POST', body: result });
+  }
+
+  window.addEventListener('error', function (e) { failures.push('script error: ' + e.message); });
+  document.addEventListener('DOMContentLoaded', function () {
+    run().catch(function (e) { failures.push('exception: ' + (e && e.stack || e)); }).then(finish);
+  });
+})();
