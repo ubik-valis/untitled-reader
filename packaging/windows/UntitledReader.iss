@@ -59,12 +59,19 @@ Name: "{autodesktop}\Untitled Reader"; Filename: "{app}\UntitledReader.exe"; Tas
 
 [Run]
 Filename: "{app}\UntitledReader.exe"; Description: "{cm:LaunchProgram,Untitled Reader}"; Flags: nowait postinstall skipifsilent
+; An update installed from the app with "Restart Now" (/relaunch=1) opens the app again.
+Filename: "{app}\UntitledReader.exe"; Flags: nowait; Check: Relaunch
 
 [CustomMessages]
 en.NoWebView2=Untitled Reader shows book pages with Microsoft Edge WebView2, which is not installed on this computer (Windows 11 includes it).%n%nAfter setup, install it from Microsoft's website, then open Untitled Reader.%n%nOpen Microsoft's WebView2 page now?
 de.NoWebView2=Untitled Reader zeigt Buchseiten mit Microsoft Edge WebView2 an, das auf diesem Computer nicht installiert ist (Windows 11 enthält es).%n%nInstallieren Sie es nach dem Setup von der Microsoft-Website und öffnen Sie dann Untitled Reader.%n%nDie WebView2-Seite von Microsoft jetzt öffnen?
 
 [Code]
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|0}') = '1');
+end;
+
 // WebView2 registers itself here (Microsoft's documented check: a version other than empty or 0.0.0.0).
 function HasWebView2Key(Root: Integer; Key: String): Boolean;
 var Version: String;

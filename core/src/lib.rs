@@ -19,6 +19,7 @@ pub mod make_epub;
 pub mod reading;
 pub mod style;
 pub mod sync;
+pub mod update;
 mod paths;
 mod rewrite;
 mod settings;

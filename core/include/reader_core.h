@@ -8,6 +8,7 @@
 #define READER_CORE_H
 
 #include <stddef.h>
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -42,6 +43,15 @@ RcBytes rc_book_resource(const RcBook *book, const char *path);
  * line; a line starting with U+001E starts a chapter (its title follows). `id` names the
  * source. Free with rc_bytes_free; empty means failed (rc_last_error). */
 RcBytes rc_epub_from_text(const char *doc, const char *id);
+
+/* Updates outside app stores: check a release's update.txt (len bytes) and its hex signature
+ * against the built-in key. Answers JSON with "status": available (version, url, sha256),
+ * current, off (no key in this build) or invalid (message). Free with rc_string_free. */
+char *rc_update_check(const uint8_t *text, size_t len, const char *sig, const char *current, const char *file);
+/* Whether this build can update itself (a signing key is built in). */
+bool rc_update_enabled(void);
+/* Whether a downloaded file has the expected SHA-256 (hex). */
+bool rc_update_file_matches(const char *path, const char *sha256);
 
 /* "font_size=19;line_height=1.5;margin=24;max_line=70;theme=paper|sepia|night;justify=1;hyphenate=1" */
 void rc_book_set_settings(const RcBook *book, const char *settings);

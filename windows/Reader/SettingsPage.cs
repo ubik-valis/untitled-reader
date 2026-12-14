@@ -14,7 +14,8 @@ internal sealed class SettingsPage : Grid
     private readonly List<(string Key, RadioButton Button)> choices = new();
 
     /// <param name="appearance">The saved setting: "auto", "paper", "night", "nordic" or "glass".</param>
-    public SettingsPage(Palette look, string appearance, UISettings ui, Action<string> choose, Action back)
+    public SettingsPage(Palette look, string appearance, UISettings ui, Action<string> choose, Action back,
+        bool updatesPossible = false, bool updatesOn = false, Action<bool>? setUpdates = null)
     {
         look.Apply(this);
         Background = Palette.Brush(look.Surface);
@@ -81,6 +82,22 @@ internal sealed class SettingsPage : Grid
             list.Children.Add(b);
         }
         body.Children.Add(list);
+
+        if (updatesPossible && setUpdates is not null)
+        {
+            var upHead = new TextBlock { Text = "Updates", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Palette.Brush(look.Text), Margin = new Thickness(0, 24, 0, 0) };
+            AutomationProperties.SetHeadingLevel(upHead, AutomationHeadingLevel.Level2);
+            body.Children.Add(upHead);
+            var toggle = new ToggleSwitch { Header = "Check for updates automatically", IsOn = updatesOn, OnContent = "On", OffContent = "Off" };
+            toggle.Toggled += (_, _) => setUpdates(toggle.IsOn);
+            body.Children.Add(toggle);
+            body.Children.Add(new TextBlock
+            {
+                Text = $"Version {Updater.CurrentVersion}. Once a day the app asks GitHub for a newer version (GitHub sees your internet address and the app's version). Updates are checked against the app's signature and install when you close the app.",
+                Foreground = Palette.Brush(look.Secondary),
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
 
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         RowDefinitions.Add(new RowDefinition());

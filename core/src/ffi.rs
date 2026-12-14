@@ -168,6 +168,52 @@ pub unsafe extern "C" fn rc_epub_from_text(doc: *const c_char, id: *const c_char
     })
 }
 
+/// Check a release's `update.txt` (`text`, `len` bytes) and its signature (`sig`, hex) against
+/// the key built into the core, for this app's `current` version and download `file`. Answers
+/// JSON: {"status":"available","version","url","sha256"}, {"status":"current"},
+/// {"status":"off"} (no key in this build) or {"status":"invalid","message"}. See `crate::update`.
+///
+/// # Safety
+/// `text` must point to `len` readable bytes; the others must be valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_update_check(text: *const u8, len: usize, sig: *const c_char, current: *const c_char, file: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || {
+        let bytes: &[u8] = if text.is_null() { &[] } else { unsafe { std::slice::from_raw_parts(text, len) } };
+        let sig = unsafe { str_in(sig) }.unwrap_or("");
+        let current = unsafe { str_in(current) }.unwrap_or("");
+        let file = unsafe { str_in(file) }.unwrap_or("");
+        use crate::json::quote;
+        let out = match crate::update::check(bytes, sig, current, file) {
+            crate::update::Check::Available { version, url, sha256 } => format!(
+                "{{\"status\":\"available\",\"version\":{},\"url\":{},\"sha256\":{}}}",
+                quote(&version), quote(&url), quote(&sha256)
+            ),
+            crate::update::Check::Current => "{\"status\":\"current\"}".to_string(),
+            crate::update::Check::Off => "{\"status\":\"off\"}".to_string(),
+            crate::update::Check::Invalid(m) => format!("{{\"status\":\"invalid\",\"message\":{}}}", quote(&m)),
+        };
+        string_out(out)
+    })
+}
+
+/// Whether this build can update itself (a signing key is built in).
+#[unsafe(no_mangle)]
+pub extern "C" fn rc_update_enabled() -> bool {
+    guard(false, || crate::update::key().is_some())
+}
+
+/// Whether the file at `path` has the SHA-256 `sha256` (hex): check a download before installing.
+///
+/// # Safety
+/// Both must be valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_update_file_matches(path: *const c_char, sha256: *const c_char) -> bool {
+    guard(false, || match (unsafe { str_in(path) }, unsafe { str_in(sha256) }) {
+        (Some(p), Some(s)) => crate::update::file_matches(std::path::Path::new(p), s),
+        _ => false,
+    })
+}
+
 /// Change how pages look; `settings` is `key=value;…` (font_size, line_height, margin,
 /// max_line, theme=paper|sepia|night, justify=0|1, hyphenate=0|1).
 ///

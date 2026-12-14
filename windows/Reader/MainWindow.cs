@@ -110,9 +110,12 @@ public sealed class MainWindow : Window
 
         var root = new Grid();
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition());
         root.Children.Add(titleBar);
-        Grid.SetRow(screens, 1);
+        Grid.SetRow(updateBar, 1);
+        root.Children.Add(updateBar);
+        Grid.SetRow(screens, 2);
         root.Children.Add(screens);
         screens.Children.Add(reader);
         Content = root;
@@ -135,8 +138,14 @@ public sealed class MainWindow : Window
         ui.ColorValuesChanged += (_, _) => queue.TryEnqueue(() => ApplyLook());
         ui.AdvancedEffectsEnabledChanged += (_, _) => queue.TryEnqueue(() => ApplyLook());
 
+        updater = new Updater(state);
+        updater.Ready += v => queue.TryEnqueue(() => ShowUpdate(v));
+        root.Loaded += async (_, _) => await StartUpdatesAsync();
+
         Closed += (_, _) =>
         {
+            // A downloaded update installs as the app closes: the next start is the new version.
+            updater.Install(relaunch: false);
             FreeBook();
             sync.Dispose();
             clock.Stop();
@@ -151,6 +160,71 @@ public sealed class MainWindow : Window
         };
         sync.Run();
         Reload();
+    }
+
+    // ---- Updates (Updater.cs): asked once, then a quiet daily check ----
+
+    private readonly Updater updater;
+    private readonly InfoBar updateBar = new() { IsOpen = false, IsClosable = true, Severity = InfoBarSeverity.Informational, Margin = new Thickness(12, 0, 12, 4) };
+
+    private async Task StartUpdatesAsync()
+    {
+        if (state.Update.JustUpdatedFrom.Length > 0)
+        {
+            var from = state.Update.JustUpdatedFrom;
+            state.Update = state.Update with { JustUpdatedFrom = "" };
+            state.Save();
+            if (from != Updater.CurrentVersion)
+            {
+                updateBar.Title = $"Updated to version {Updater.CurrentVersion}";
+                updateBar.Message = "";
+                updateBar.ActionButton = null;
+                updateBar.IsOpen = true;
+            }
+        }
+        if (!Updater.Possible) return;
+        if (state.Update.Automatic is null)
+        {
+            var answer = await new ContentDialog
+            {
+                Title = "Check for updates automatically?",
+                Content = new TextBlock
+                {
+                    Text = "Once a day, Untitled Reader asks GitHub (where it is published) whether there is a new version. " +
+                           "GitHub sees your internet address and the app's version; nothing else is sent. A new version downloads " +
+                           "in the background, is checked against the app's signature, and installs when you close the app.\n\n" +
+                           "You can change this any time in Settings.",
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = "Check Automatically",
+                CloseButtonText = "Not Now",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = Content.XamlRoot,
+                RequestedTheme = look.ElementTheme,
+            }.ShowAsync();
+            state.Update = state.Update with { Automatic = answer == ContentDialogResult.Primary };
+            state.Save();
+        }
+        if (updater.Pending is not null) ShowUpdate(state.Update.PendingVersion);
+        else await updater.CheckAsync();
+    }
+
+    private void ShowUpdate(string version)
+    {
+        updateBar.Title = $"Version {version} is ready";
+        updateBar.Message = "It installs when you close the app.";
+        var restart = new Button { Content = "Restart Now" };
+        restart.Click += (_, _) => { if (updater.Install(relaunch: true)) { FreeBook(); Application.Current.Exit(); } };
+        updateBar.ActionButton = restart;
+        updateBar.IsOpen = true;
+    }
+
+    /// <summary>Settings: turn automatic updates on or off, or check now.</summary>
+    internal bool UpdatesPossible => Updater.Possible;
+    internal bool UpdatesAutomatic
+    {
+        get => state.Update.Automatic == true;
+        set { state.Update = state.Update with { Automatic = value }; state.Save(); if (value) _ = updater.CheckAsync(now: true); }
     }
 
     private static bool HighContrast
@@ -371,7 +445,8 @@ public sealed class MainWindow : Window
         }
         if (next == Screen.Settings && settingsPage is null)
         {
-            settingsPage = new SettingsPage(look, state.Appearance, ui, ChooseAppearance, () => ShowScreen(Screen.Library));
+            settingsPage = new SettingsPage(look, state.Appearance, ui, ChooseAppearance, () => ShowScreen(Screen.Library),
+                UpdatesPossible, UpdatesAutomatic, on => UpdatesAutomatic = on);
             screens.Children.Add(settingsPage);
         }
         if (next == Screen.Sync) syncPage!.Refresh();
@@ -1211,6 +1286,8 @@ public sealed class State
     public List<string> LibraryFolders { get; set; } = new();
     /// <summary>Where sync goes; the WebDAV password is kept in Windows Credential Locker instead.</summary>
     public SyncSettings Sync { get; set; } = new();
+    /// <summary>Automatic updates (Updater.cs); asked once.</summary>
+    public UpdateSettings Update { get; set; } = new();
     /// <summary>The Appearance setting: "auto" (Paper or Night, as Windows is light or dark), "paper", "night", "nordic" or "glass".</summary>
     public string Appearance { get; set; } = "auto";
     /// <summary>Whether someone picked the page theme in the reader; until then the look's applies. Unset in older files.</summary>

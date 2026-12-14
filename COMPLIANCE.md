@@ -129,3 +129,12 @@ Newest first. Not legal advice.
 | Area | Change | Rule | Decision |
 |---|---|---|---|
 | Website | `site/index.html` on GitHub Pages picks the download for the visitor's system in the browser (user agent and, in Chromium, the CPU type via `getHighEntropyValues`). Nothing is stored or sent; no cookies, no analytics, no outside fonts or scripts; strict content security policy. GitHub (the host) sees visitors' IP addresses under its own privacy terms. | TDDDG § 25 (no storage access), DSGVO | Fine for a test page. **Owner to decide:** an Impressum (§ 5 DDG) and a privacy note for the page once it's more than a project page, and a page on the future domain. |
+
+## 2026-12-14: Automatic updates (outside app stores)
+
+| Area | Change | Rule | Decision |
+|---|---|---|---|
+| Network request | The Windows setup version (Linux and the Mac zip later) can fetch `update.txt` and the new setup from GitHub once a day. GitHub sees the IP address and app version; nothing else is sent (no identifier, no account). | TDDDG § 25, DSGVO Art. 6(1)(a), CLAUDE.md §1 (sends to a third party) | Owner decided 2026-12-14: **off until the person agrees** (asked once on first start; switch in Settings). Privacy policy draft section 5 added for approval. |
+| Installing | A download installs only if its SHA-256 matches the list, and the list's Ed25519 signature matches the public key built into the core. It installs when the app closes ("Restart Now" installs at once). Owner decided: install on next start with a notice. | Security (CRA: secure updates), UWG (transparency) | Fine. Store builds (Microsoft Store, App Store) never update themselves (Apple 2.5.2). |
+| Cryptography | Signature check with `ed25519-dalek` and `sha2` (BSD-3/MIT/Apache, vetted). Used only to authenticate updates, not to encrypt data. | Export compliance, CLAUDE.md crypto rule | Owner approved a vetted library. Authentication only, so the apps stay exempt (`ITSAppUsesNonExemptEncryption = NO`); revisit with end-to-end encryption. |
+| Signing key | Made by the owner with `scripts/make-update-key.sh`: the private key goes only into the GitHub secret `UPDATE_SIGNING_KEY` and the owner's Keychain; the public key into `core/src/update_key.txt`. Without it, releases offer no update and the apps never check. | No secrets in git | Waiting for the owner to run the script. |

@@ -75,6 +75,17 @@ jobs:
           ls
       - name: Checksums
         run: cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Signed update list (apps installed outside a store check it; see core/src/update.rs)
+        env:
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          if [ -z "$UPDATE_SIGNING_KEY" ]; then
+            echo "::warning::No UPDATE_SIGNING_KEY secret: this release offers no automatic update (see scripts/make-update-key.sh)."
+            exit 0
+          fi
+          { echo "version ${{ needs.version.outputs.number }}"; cat dist/SHA256SUMS.txt; } > dist/update.txt
+          cargo run -q --release --manifest-path core/Cargo.toml --example update_sign -- sign dist/update.txt
+          cat dist/update.txt dist/update.txt.sig
       - name: Publish the release (marked latest so it shows on the project page)
         env:
           GH_TOKEN: ${{ github.token }}
