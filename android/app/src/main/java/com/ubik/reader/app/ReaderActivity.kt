@@ -177,6 +177,24 @@ class ReaderActivity : Activity(), Sync.Listener {
         sleepAgain.run()
     }
 
+    /** The export waiting for the file picker's answer. */
+    private var pendingExport: String? = null
+
+    @Deprecated("Activity API")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        @Suppress("DEPRECATION")
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != SAVE_EXPORT) return
+        val text = pendingExport ?: return
+        pendingExport = null
+        val uri = data?.data ?: return
+        if (resultCode != RESULT_OK) return
+        val written = runCatching {
+            contentResolver.openOutputStream(uri, "wt")?.use { it.write(text.toByteArray(Charsets.UTF_8)) } != null
+        }.getOrDefault(false)
+        if (!written) AlertDialog.Builder(this).setMessage(R.string.save_failed).setPositiveButton(android.R.string.ok, null).showIn(look)
+    }
+
     override fun onDestroy() {
         Sync.removeListener(this)
         if (::web.isInitialized) web.destroy()
@@ -441,6 +459,19 @@ class ReaderActivity : Activity(), Sync.Listener {
                 }
             }
             "goto" -> if (m.has("spine")) load(m.optInt("spine"), "rp=${m.optDouble("progression", 0.0).takeIf { it.isFinite() } ?: 0.0}")
+            // Notes and highlights as Markdown, CSV or JSON: the person picks where (system file picker).
+            "save" -> {
+                val name = m.optString("name")
+                if (name.isNotEmpty() && m.has("text")) {
+                    pendingExport = m.optString("text")
+                    @Suppress("DEPRECATION")
+                    startActivityForResult(
+                        Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                            .setType(m.optString("mime").ifEmpty { "text/plain" }).putExtra(Intent.EXTRA_TITLE, name),
+                        SAVE_EXPORT,
+                    )
+                }
+            }
             "copy" -> {
                 val clipboard = getSystemService(ClipboardManager::class.java)
                 clipboard?.setPrimaryClip(ClipData.newPlainText("Notes", m.optString("text")))
@@ -485,5 +516,6 @@ class ReaderActivity : Activity(), Sync.Listener {
     companion object {
         const val EXTRA_PATH = "path"
         private const val TAG = "Reader"
+        private const val SAVE_EXPORT = 41
     }
 }

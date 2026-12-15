@@ -45,6 +45,9 @@ struct PageMessage: Decodable {
     var query: String?
     /// "settings": the text settings from the page's "Aa" panel.
     var value: String?
+    /// "save": the file's name and type (`text` holds its contents).
+    var name: String?
+    var mime: String?
 }
 
 /// Receives script messages without the web view keeping its owner alive.

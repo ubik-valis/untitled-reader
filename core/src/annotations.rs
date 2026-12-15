@@ -310,6 +310,100 @@ pub fn markdown(meta: Option<&Metadata>, items: &[Annotation]) -> String {
     out
 }
 
+/// The chapter's name for an export.
+fn chapter_name(titles: &[String], spine: u32) -> String {
+    titles.get(spine as usize).filter(|t| !t.is_empty()).cloned().unwrap_or_else(|| format!("Chapter {}", spine + 1))
+}
+
+/// One CSV cell: quoted when it has to be, and never read as a formula by a spreadsheet (a cell
+/// starting with `=`, `+`, `-`, `@` or a tab gets a `'` in front).
+fn csv_cell(out: &mut String, s: &str) {
+    let s = if s.starts_with(['=', '+', '-', '@', '\t', '\r']) { format!("'{s}") } else { s.to_string() };
+    if s.contains([',', '"', '\n', '\r']) {
+        out.push('"');
+        out.push_str(&s.replace('"', "\"\""));
+        out.push('"');
+    } else {
+        out.push_str(&s);
+    }
+}
+
+/// Every highlight, note and bookmark as CSV (one a row, with a header row), for spreadsheets.
+/// Starts with a byte-order mark so spreadsheet apps read it as UTF-8.
+pub fn csv(meta: Option<&Metadata>, items: &[Annotation]) -> String {
+    let titles = meta.map(chapter_titles).unwrap_or_default();
+    let book = meta.map(|m| m.title.as_str()).unwrap_or("");
+    let authors = meta.map(|m| m.authors.join(", ")).unwrap_or_default();
+    let mut out = String::from("\u{feff}Book,Author,Chapter,Type,Color,Quote,Note,Date,Position\r\n");
+    for a in items.iter().filter(|a| a.deleted.is_none()) {
+        let kind = if a.bookmark { "Bookmark" } else if a.note.trim().is_empty() { "Highlight" } else { "Note" };
+        let color = if a.bookmark { String::new() } else { color_label(&a.color) };
+        let position = format!("{}%", (a.progression.clamp(0.0, 1.0) * 100.0).round() as u32);
+        let chapter = chapter_name(&titles, a.spine);
+        let day = date(a.made);
+        let cells = [book, authors.as_str(), chapter.as_str(), kind, color.as_str(), a.quote.trim(), a.note.trim(), day.as_str(), position.as_str()];
+        for (i, c) in cells.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            csv_cell(&mut out, c);
+        }
+        out.push_str("\r\n");
+    }
+    out
+}
+
+/// Every highlight, note and bookmark as JSON, for other apps and scripts:
+/// `{"book":{"title","authors","identifier"},"items":[{"chapter","type","color","quote","note",
+/// "date","made","progression"}]}`. `progression` is how far through the chapter (0 to 1).
+pub fn export_json(meta: Option<&Metadata>, items: &[Annotation]) -> String {
+    let titles = meta.map(chapter_titles).unwrap_or_default();
+    let mut out = String::from("{\"book\":{\"title\":");
+    string(&mut out, meta.map(|m| m.title.as_str()).unwrap_or(""));
+    out.push_str(",\"authors\":[");
+    for (i, a) in meta.map(|m| m.authors.as_slice()).unwrap_or(&[]).iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        string(&mut out, a);
+    }
+    out.push_str("],\"identifier\":");
+    string(&mut out, meta.map(|m| m.identifier.as_str()).unwrap_or(""));
+    out.push_str("},\"items\":[");
+    for (i, a) in items.iter().filter(|a| a.deleted.is_none()).enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("\n{\"chapter\":");
+        string(&mut out, &chapter_name(&titles, a.spine));
+        let kind = if a.bookmark { "bookmark" } else if a.note.trim().is_empty() { "highlight" } else { "note" };
+        let _ = write!(out, ",\"type\":\"{kind}\",\"color\":");
+        string(&mut out, if a.bookmark { "" } else { &a.color });
+        out.push_str(",\"quote\":");
+        string(&mut out, a.quote.trim());
+        out.push_str(",\"note\":");
+        string(&mut out, a.note.trim());
+        let _ = write!(out, ",\"date\":\"{}\",\"made\":{},\"progression\":{:.5}}}", date(a.made), a.made, a.progression.clamp(0.0, 1.0));
+    }
+    out.push_str("\n]}\n");
+    out
+}
+
+/// A file name for an export: the book's title (without characters file systems refuse) and
+/// " - Notes" with the format's extension.
+pub fn export_name(meta: Option<&Metadata>, extension: &str) -> String {
+    let cleaned: String = meta
+        .map(|m| m.title.trim())
+        .filter(|t| !t.is_empty())
+        .unwrap_or("Book")
+        .chars()
+        .map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { ' ' } else { c })
+        .collect();
+    let joined = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let title: String = joined.trim_matches('.').trim().chars().take(80).collect();
+    format!("{} - Notes.{extension}", if title.trim().is_empty() { "Book" } else { title.trim() })
+}
+
 fn item_json(out: &mut String, a: &Annotation, titles: &[String]) {
     let _ = write!(out, "{{\"id\":\"{}\",\"spine\":{},\"start\":{},\"end\":{},\"progression\":{:.5},\"quote\":", a.id, a.spine, a.start, a.end, a.progression);
     string(out, &a.quote);
@@ -354,6 +448,8 @@ pub fn apply(session: &Session, meta: Option<&Metadata>, book: &str, spine: u32,
     let id = msg.str("id").unwrap_or("");
     let mut added = None;
     let mut export = false;
+    // A file to save: Markdown, CSV or JSON (`{"op":"export","format":"csv"}`).
+    let format = msg.str("format").filter(|f| matches!(*f, "markdown" | "csv" | "json"));
     match op {
         "add" | "bookmark" => {
             let n = New {
@@ -394,10 +490,27 @@ pub fn apply(session: &Session, meta: Option<&Metadata>, book: &str, spine: u32,
         out.push_str(&quote(c));
     }
     out.push_str("],\"markdown\":");
-    if export {
+    if export && format.is_none() {
         string(&mut out, &markdown(meta, &items));
     } else {
         out.push_str("null");
+    }
+    // `"file":{"name","mime","text"}` for the app to save.
+    out.push_str(",\"file\":");
+    match format.filter(|_| export) {
+        Some(f) => {
+            let (text, ext, mime) = match f {
+                "csv" => (csv(meta, &items), "csv", "text/csv"),
+                "json" => (export_json(meta, &items), "json", "application/json"),
+                _ => (markdown(meta, &items), "md", "text/markdown"),
+            };
+            out.push_str("{\"name\":");
+            string(&mut out, &export_name(meta, ext));
+            let _ = write!(out, ",\"mime\":\"{mime}\",\"text\":");
+            string(&mut out, &text);
+            out.push('}');
+        }
+        None => out.push_str("null"),
     }
     out.push_str(",\"items\":[");
     for (i, a) in items.iter().enumerate() {
@@ -583,6 +696,30 @@ mod tests {
         let md = json::parse(&r).unwrap().str("markdown").unwrap().to_string();
         assert!(md.starts_with("# Frankenstein\n\nMary Shelley\n\n## Chapter 5\n\n> dreary \"night\"\n\nGrim\n\n*Pink · 1970-01-01* <!-- ann:"), "{md}");
         assert!(md.contains("Bookmark: Page text"), "{md}");
+        // Files to save: CSV for spreadsheets, JSON for other apps, Markdown.
+        let file = |format: &str| {
+            let v = json::parse(&apply(&s, Some(&m), BOOK, 3, &format!(r#"{{"op":"export","format":"{format}"}}"#), 4_500)).unwrap();
+            assert_eq!(v.get("markdown"), Some(&Value::Null), "copying is separate");
+            let f = v.get("file").unwrap().clone();
+            (f.str("name").unwrap().to_string(), f.str("mime").unwrap().to_string(), f.str("text").unwrap().to_string())
+        };
+        let (name, mime, text) = file("csv");
+        assert_eq!((name.as_str(), mime.as_str()), ("Frankenstein - Notes.csv", "text/csv"));
+        let rows: Vec<&str> = text.trim_start_matches('\u{feff}').split("\r\n").collect();
+        assert_eq!(rows[0], "Book,Author,Chapter,Type,Color,Quote,Note,Date,Position");
+        assert_eq!(rows[1], r#"Frankenstein,Mary Shelley,Chapter 5,Note,Pink,"dreary ""night""",Grim,1970-01-01,25%"#);
+        assert!(rows[2].contains(",Bookmark,,Page text,,"), "{}", rows[2]);
+        let (name, _, text) = file("json");
+        assert_eq!(name, "Frankenstein - Notes.json");
+        let v = json::parse(&text).unwrap();
+        assert_eq!(v.get("book").unwrap().str("title"), Some("Frankenstein"));
+        let Some(Value::Arr(rows)) = v.get("items") else { panic!("{text}") };
+        assert_eq!((rows[0].str("type"), rows[0].str("note"), rows[0].str("color")), (Some("note"), Some("Grim"), Some("pink")));
+        assert_eq!(rows[1].str("type"), Some("bookmark"));
+        assert!(file("markdown").2.starts_with("# Frankenstein"));
+        // An unknown format saves nothing.
+        let v = json::parse(&apply(&s, Some(&m), BOOK, 3, r#"{"op":"export","format":"exe"}"#, 4_600)).unwrap();
+        assert_eq!(v.get("file"), Some(&Value::Null));
         // Rubbish is answered with the list and changes nothing.
         for bad in ["", "{", r#"{"op":"delete","id":"x/y"}"#, r#"{"op":"add","start":-5,"end":1e99}"#] {
             let v = json::parse(&apply(&s, Some(&m), BOOK, 2, bad, 5_000)).unwrap();
@@ -594,5 +731,30 @@ mod tests {
         let a = list(&s, BOOK).into_iter().find(|a| a.id == id).unwrap();
         assert_eq!((a.spine, a.start, a.end), (2, 140, 152));
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod export_tests {
+    use super::*;
+
+    #[test]
+    fn spreadsheet_cells_are_never_formulas() {
+        let mut out = String::new();
+        for c in ["=HYPERLINK(\"x\")", "+1", "-2", "@SUM(A1)", "plain", "a,b", "line\nbreak"] {
+            csv_cell(&mut out, c);
+            out.push('|');
+        }
+        assert_eq!(out, "\"'=HYPERLINK(\"\"x\"\")\"|'+1|'-2|'@SUM(A1)|plain|\"a,b\"|\"line\nbreak\"|");
+    }
+
+    #[test]
+    fn export_names_are_safe_file_names() {
+        let m = |t: &str| Metadata { title: t.into(), ..Metadata::default() };
+        assert_eq!(export_name(Some(&m("Frankenstein")), "md"), "Frankenstein - Notes.md");
+        assert_eq!(export_name(Some(&m("What? A/B: \"C\"")), "csv"), "What A B C - Notes.csv");
+        assert_eq!(export_name(Some(&m("  ..  ")), "json"), "Book - Notes.json");
+        assert_eq!(export_name(None, "md"), "Book - Notes.md");
+        assert_eq!(export_name(Some(&m(&"x".repeat(300))), "md").len(), 80 + " - Notes.md".len());
     }
 }

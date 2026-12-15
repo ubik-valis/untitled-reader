@@ -1296,8 +1296,27 @@ public sealed class MainWindow : Window
         catch (Exception) { }
     }
 
+    private async Task SaveExportAsync(string name, string text)
+    {
+        var picker = new FileSavePicker { SuggestedFileName = Path.GetFileNameWithoutExtension(name), SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+        var ext = Path.GetExtension(name).ToLowerInvariant();
+        var kind = ext switch { ".csv" => "CSV (spreadsheet)", ".json" => "JSON", _ => "Markdown" };
+        picker.FileTypeChoices.Add(kind, new List<string> { ext.Length > 0 ? ext : ".md" });
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        var file = await picker.PickSaveFileAsync();
+        if (file is null) return;
+        try
+        {
+            await File.WriteAllTextAsync(file.Path, text, new System.Text.UTF8Encoding(false));
+        }
+        catch (Exception e)
+        {
+            await new ContentDialog { Title = "The file couldn't be saved", Content = e.Message, CloseButtonText = "OK", XamlRoot = Content.XamlRoot, RequestedTheme = look.ElementTheme }.ShowAsync();
+        }
+    }
+
     private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href,
-        int? spine, string? text, bool? open, bool? swapped, string? query = null, string? value = null);
+        int? spine, string? text, bool? open, bool? swapped, string? query = null, string? value = null, string? name = null, string? mime = null);
 
     // ---- Search in the book: the page draws the panel; the core searches ----
 
@@ -1401,6 +1420,10 @@ public sealed class MainWindow : Window
                     Load(target, $"rp={at.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
                     web.Focus(FocusState.Programmatic);
                 }
+                break;
+            case "save":
+                // Notes and highlights as Markdown, CSV or JSON: the person picks where.
+                if (m.text is { } saved && m.name is { Length: > 0 } fileName) _ = SaveExportAsync(fileName, saved);
                 break;
             case "copy":
                 if (m.text is { Length: > 0 } text)

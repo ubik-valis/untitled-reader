@@ -15,6 +15,11 @@ How the reader keeps highlights, notes and bookmarks, and how each app connects 
 - **Notes list:** the notes button shows every highlight, note and bookmark of the book by
   chapter, with **Go to**, **Edit note** and **Delete**, and **Copy as Markdown** for all of
   them. Deleted ones stay under **Recently deleted** for 30 days and can be restored.
+- **Save…** in the notes list saves them all as a file: **Markdown** (for notes apps),
+  **CSV** (for spreadsheets; cells that start with `=`, `+`, `-` or `@` get a `'` so they are
+  never run as formulas) or **JSON** (for other apps). The core writes the file's text and name
+  (`<title> - Notes.md`); each app asks where to save it. Nothing leaves the device unless the
+  person picks a cloud folder.
 
 Everything stays on the device, in the same sync state as reading positions. With sync on it
 reaches the person's other devices through their own folder or WebDAV server, and nowhere else.
@@ -82,8 +87,7 @@ The core call is `rc_annotations(sync, book, book_key, spine, message, now_ms)` 
 
 ## Not yet
 
-- Exports as a file (Markdown, CSV, JSON) and the Readium annotation format: for now **Copy as
-  Markdown** puts the Markdown on the clipboard.
+- Export in the Readium annotation format.
 - When two devices write different note texts at the same time, the later one wins; the other
   text is not kept yet.
 - Imports from other readers (Kindle "My Clippings", KOReader).

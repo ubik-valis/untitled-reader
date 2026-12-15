@@ -33,6 +33,9 @@ struct ReaderView: View {
         BookWebView(model: model)
             .background(background)
             .onDisappear { model.stopKeepingAwake() }
+            .fileExporter(isPresented: Binding(get: { model.exportFile != nil }, set: { if !$0 { model.exportFile = nil } }),
+                          document: model.exportFile, contentType: model.exportFile?.contentType ?? .plainText,
+                          defaultFilename: model.exportFile?.baseName) { _ in model.exportFile = nil }
             // The footer has its own fixed strip, so the page never runs under it and showing
             // the controls doesn't resize the page (which would lay the chapter out again).
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.background(background) }

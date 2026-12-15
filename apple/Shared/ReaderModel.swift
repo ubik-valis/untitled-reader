@@ -93,6 +93,9 @@ final class ReaderModel {
     }
     func toggleBookmark() { webView.evaluateJavaScript("reader.bookmark()") }
     /// The page's text settings panel: size, font, spacing, margins, alignment, publisher styles.
+    /// A file the notes panel asked to save; ReaderView shows the save dialog while it is set.
+    var exportFile: ExportFile?
+
     func showTextSettings() {
         showsControls = false
         webView.evaluateJavaScript("reader.typography()")
@@ -200,6 +203,11 @@ final class ReaderModel {
             if let v = m.value { settings.setTypography(v) }
         case "goto":
             if let s = m.spine { load(spine: s, fragment: "rp=\(m.progression ?? 0)") }
+        case "save":
+            // Notes and highlights as Markdown, CSV or JSON: the person picks where (ReaderView).
+            if let text = m.text, let name = m.name, !name.isEmpty {
+                exportFile = ExportFile(name: name, mime: m.mime ?? "text/plain", text: text)
+            }
         case "copy":
             if let text = m.text {
                 #if os(macOS)

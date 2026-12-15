@@ -251,3 +251,7 @@ body mark.r-c-orange, .r-ui .r-c-orange { background-color: rgba(255, 152, 0, 0.
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 75%, 0 100%);
   pointer-events: none;
 }
+
+/* Notes panel: "Save as Markdown / CSV / JSON". */
+.r-save-row { justify-content: flex-start; align-items: center; margin: 4px 0 14px; }
+.r-row-label { color: color-mix(in srgb, var(--r-fg, #1a1a1a) 65%, transparent); font-size: 0.9em; }

@@ -651,6 +651,8 @@
   var noteAfterAdd = false;
   var bookmarkPages = {};  // page -> bookmark id
   var copied = false;
+  // The notes panel's "Save…" row (Markdown, CSV, JSON) is open.
+  var savingOpen = false;
   var mouseDown = false;
 
   function el(tag, cls, text) {
@@ -1045,6 +1047,7 @@
   function notebook() {
     var p = openPanel('list', 'Notes and highlights');
     copied = false;
+    savingOpen = false;
     fillNotebook(p);
     var first = p.querySelector('button');
     if (first) first.focus();
@@ -1058,8 +1061,29 @@
     var live = ann.items.filter(function (a) { return !a.deleted; });
     var gone = ann.items.filter(function (a) { return a.deleted; });
     if (live.length) head.appendChild(button(copied ? 'Copied' : 'Copy as Markdown', 'r-btn', function () { post({ type: 'annotations', op: 'export' }); }, 'Copy all notes and highlights as Markdown'));
+    if (live.length) {
+      var save = button('Save\u2026', 'r-btn', function () {
+        savingOpen = !savingOpen;
+        fillNotebook(p);
+        var f = p.querySelector('.r-save-row button');
+        if (f) f.focus();
+      }, 'Save notes and highlights as a file');
+      save.setAttribute('aria-expanded', savingOpen ? 'true' : 'false');
+      head.appendChild(save);
+    }
     head.appendChild(button('Close', 'r-btn r-primary', closePanel));
     p.appendChild(head);
+    if (live.length && savingOpen) {
+      // Markdown for notes apps, CSV for spreadsheets, JSON for other apps; the app asks where.
+      var row = el('div', 'r-row r-save-row');
+      row.setAttribute('role', 'group');
+      row.setAttribute('aria-label', 'Save as');
+      row.appendChild(el('span', 'r-row-label', 'Save as'));
+      [['markdown', 'Markdown'], ['csv', 'CSV (spreadsheet)'], ['json', 'JSON']].forEach(function (f) {
+        row.appendChild(button(f[1], 'r-btn', function () { post({ type: 'annotations', op: 'export', format: f[0] }); }, 'Save as ' + f[1]));
+      });
+      p.appendChild(row);
+    }
     if (!live.length) p.appendChild(el('p', 'r-empty', 'No highlights yet. Select some text to highlight it or add a note.'));
     var chapter = null, list = null;
     live.forEach(function (a) {
@@ -1389,6 +1413,10 @@
     if (answer.markdown) {
       post({ type: 'copy', text: answer.markdown });
       copied = true;
+    }
+    if (answer.file && answer.file.name && typeof answer.file.text === 'string') {
+      post({ type: 'save', name: answer.file.name, mime: answer.file.mime || 'text/plain', text: answer.file.text });
+      savingOpen = false;
     }
     if (panel && panel.className.indexOf('r-panel-list') >= 0) {
       fillNotebook(panel);

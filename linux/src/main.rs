@@ -815,6 +815,12 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
                 load(shared, spine, &format!("rp={p}"));
             }
         }
+        "save" => {
+            // Notes and highlights as Markdown, CSV or JSON: the person picks where.
+            if let (Some(text), Some(name)) = (m.text, m.name.filter(|n| !n.is_empty())) {
+                save_export(shared, &name, text);
+            }
+        }
         "copy" => {
             if let Some(text) = m.text {
                 gtk::prelude::WidgetExt::display(&shared.0.window).clipboard().set_text(&text);
@@ -1615,4 +1621,20 @@ fn show_sync(shared: &Shared) {
         glib::Propagation::Proceed
     });
     dialog.present();
+}
+
+/// Saves an export of the notes where the person picks (a file dialog, Documents first).
+fn save_export(shared: &Shared, name: &str, text: String) {
+    let dialog = gtk::FileDialog::builder().title("Save Notes").initial_name(name).modal(true).build();
+    if let Some(docs) = glib::user_special_dir(glib::UserDirectory::Documents) {
+        dialog.set_initial_folder(Some(&gio::File::for_path(docs)));
+    }
+    let window = shared.0.window.clone();
+    dialog.save(Some(&shared.0.window), gio::Cancellable::NONE, move |result| {
+        let Ok(file) = result else { return };
+        let Some(path) = file.path() else { return };
+        if let Err(e) = std::fs::write(&path, text.as_bytes()) {
+            gtk::AlertDialog::builder().message("The file couldn't be saved").detail(e.to_string()).build().show(Some(&window));
+        }
+    });
 }

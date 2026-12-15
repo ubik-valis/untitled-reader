@@ -21,6 +21,8 @@ pub struct Message {
     pub query: Option<String>,
     /// "settings": the text settings from the page's "Aa" panel.
     pub value: Option<String>,
+    /// "save": the file's name (`text` holds its contents).
+    pub name: Option<String>,
 }
 
 impl Message {
@@ -48,6 +50,7 @@ impl Message {
                         "text" => m.text = Some(v),
                         "query" => m.query = Some(v),
                         "value" => m.value = Some(v),
+                        "name" => m.name = Some(v),
                         _ => {}
                     }
                 }
@@ -188,6 +191,9 @@ mod tests {
         );
         assert_eq!(Message::parse(r#"{"type":"search","query":"don\u2019t \"go\""}"#).unwrap().query.as_deref(), Some("don’t \"go\""));
         assert_eq!(Message::parse(r#"{"type":"panel","open":false}"#).unwrap().open, Some(false));
+        let m = Message::parse("{\"type\":\"save\",\"name\":\"Book - Notes.csv\",\"mime\":\"text/csv\",\"text\":\"\u{feff}Book,Note\\r\\nA,\\\"b\\\"\\r\\n\"}").unwrap();
+        assert_eq!((m.kind.as_str(), m.name.as_deref()), ("save", Some("Book - Notes.csv")));
+        assert_eq!(m.text.as_deref(), Some("\u{feff}Book,Note\r\nA,\"b\"\r\n"));
         let m = Message::parse(r#"{"type":"annotations","op":"add","start":3,"end":9,"progression":0.1,"quote":"a \"b\"","note":""}"#).unwrap();
         assert_eq!(m.kind, "annotations");
     }
