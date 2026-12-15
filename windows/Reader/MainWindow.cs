@@ -445,6 +445,8 @@ public sealed class MainWindow : Window
             DropBooks = paths => _ = AddAsync(paths),
             Order = state.LibrarySort,
             OrderChanged = order => { state.LibrarySort = order; state.Save(); },
+            SeriesChoices = state.SeriesChoices,
+            SeriesChoicesChanged = c => { state.SeriesChoices = c; state.Save(); },
             CanRemove = b => Path.GetFullPath(b.Path).StartsWith(Path.GetFullPath(BooksFolder) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase),
             Remove = b => _ = RemoveAsync(b),
         };
@@ -604,7 +606,8 @@ public sealed class MainWindow : Window
     private static readonly string[] OtherKinds = [".mobi", ".azw3", ".azw", ".cbz", ".fb2", ".djvu"];
 
     /// <summary>What a book says about itself, read once (by file name, size and date).</summary>
-    private sealed record Meta(string Title, string Authors, string Identifier, byte[]? Cover, string CoverMime);
+    private sealed record Meta(string Title, string Authors, string Identifier, byte[]? Cover, string CoverMime,
+        string Series = "", double? SeriesIndex = null, string AuthorSort = "");
 
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, Meta> metas = new();
     private readonly Dictionary<string, ImageSource?> covers = new();
@@ -714,7 +717,7 @@ public sealed class MainWindow : Window
                     }
                 }
             }
-            return new Meta(info.Title, string.Join(", ", info.Authors), info.Identifier, cover, mime);
+            return new Meta(info.Title, string.Join(", ", info.Authors), info.Identifier, cover, mime, info.Series, info.SeriesIndex, info.AuthorSort);
         }
         catch
         {
@@ -770,16 +773,19 @@ public sealed class MainWindow : Window
                 var key = KeyOf(f);
                 var title = Path.GetFileNameWithoutExtension(f);
                 var authors = "";
+                Meta? known = null;
                 ImageSource? cover = null;
                 if (metas.TryGetValue(key, out var m))
                 {
                     // The book's own title; the file name only if it has none.
                     if (m.Title.Length > 0) title = m.Title;
                     authors = m.Authors;
+                    known = m;
                     if (m.Identifier.Length > 0) identifiers[name] = m.Identifier;
                     if (!covers.TryGetValue(key, out cover)) covers[key] = cover = m.Cover is null ? null : CoverImage(m.Cover, m.CoverMime);
                 }
-                return new BookEntry(f, name, title, authors, cover, state.Positions.GetValueOrDefault(name));
+                return new BookEntry(f, name, title, authors, cover, state.Positions.GetValueOrDefault(name),
+                    known?.Series ?? "", known?.SeriesIndex, known?.AuthorSort ?? "");
             })
             .OrderByDescending(b => b.Position?.ReadAt ?? 0)
             .ThenBy(b => b.Title, StringComparer.CurrentCultureIgnoreCase)
@@ -1550,8 +1556,10 @@ public sealed class State
     public UpdateSettings Update { get; set; } = new();
     /// <summary>The Appearance setting: "auto" (Paper or Night, as Windows is light or dark), "paper", "night", "nordic" or "glass".</summary>
     public string Appearance { get; set; } = "auto";
-    /// <summary>How the library is ordered: "recent", "title" or "author".</summary>
+    /// <summary>How the library is ordered: "recent", "title", "author" or "series".</summary>
     public string LibrarySort { get; set; } = "recent";
+    /// <summary>Answers to "these may be one series" (CoreBook.AnswerSeries); only shown names change, never the books.</summary>
+    public string SeriesChoices { get; set; } = "{}";
     /// <summary>Whether someone picked the page theme in the reader; until then the look's applies. Unset in older files.</summary>
     public bool? ThemeChosen { get; set; }
     /// <summary>The last page theme seen in sync, so only a newly picked one is applied.</summary>

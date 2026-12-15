@@ -163,6 +163,26 @@ import Testing
         #expect(Library.sorted(all, by: .title).map(\.title) == ["A Book", "b Book", "Book 9", "Book 10", "c Book"])
         // By author (case and numbers as people expect), books without one last.
         #expect(Library.sorted(all, by: .author).map(\.title) == ["Book 9", "Book 10", "c Book", "b Book", "A Book"])
+
+        // Family name first: "Pratchett, Terry" and "Terry Pratchett" are one author, before "Zola".
+        var p1 = book("Mort", "Terry Pratchett", read: nil); p1.authorSort = "pratchett terry"
+        var p2 = book("Eric", "Pratchett, Terry", read: nil); p2.authorSort = "pratchett terry"
+        var z = book("Nana", "Émile Zola", read: nil); z.authorSort = "zola emile"
+        var a = book("Persuasion", "Jane Austen", read: nil); a.authorSort = "austen jane"
+        #expect(Library.sorted([z, p1, a, p2], by: .author).map(\.title) == ["Persuasion", "Eric", "Mort", "Nana"])
+
+        // Series order comes from the core: each series in number order, then the rest.
+        func inSeries(_ title: String, _ series: String, _ n: Double?) -> Library.Entry {
+            var e = book(title, "", read: nil); e.series = series; e.seriesIndex = n; return e
+        }
+        let shelf = [inSeries("Mort", "Discworld", 4), inSeries("Emma", "", nil), inSeries("Colour", "Discworld", 1), inSeries("Guards", "The Discworld Series", 8)]
+        let plan = Library.seriesPlan(shelf, choices: .init())
+        #expect(Library.sorted(shelf, by: .series, plan: plan).map(\.title) == ["Colour", "Mort", "Guards", "Emma"])
+        #expect(plan.labels["Mort.epub"] == "Discworld · 4")
+        #expect(plan.suggestion?.into == "Discworld")
+        let combined = Library.seriesPlan(shelf, choices: .init(combine: ["The Discworld Series": "Discworld"]))
+        #expect(combined.labels["Guards.epub"] == "Discworld · 8")
+        #expect(combined.suggestion == nil)
     }
 }
 

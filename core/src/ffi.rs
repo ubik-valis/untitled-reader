@@ -254,6 +254,21 @@ pub unsafe extern "C" fn rc_dict_lookup(dir: *const c_char, word: *const c_char)
     })
 }
 
+/// The library in series order (crate::series): `books` is `[{"id","title","series","index"}]`,
+/// `choices` the person's earlier answers (`{"combine":{spelling:shown},"apart":[key]}`).
+/// Answers `{"order":[ids],"labels":{id:"Discworld · 3"},"suggestion":{"key","names","into"}|null}`.
+/// Free with `rc_string_free`.
+///
+/// # Safety
+/// Both are null or valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_series_plan(books: *const c_char, choices: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || match (unsafe { str_in(books) }, unsafe { str_in(choices) }) {
+        (Some(b), Some(c)) => string_out(crate::series::plan_json(b, c)),
+        _ => ptr::null_mut(),
+    })
+}
+
 /// Removes the dictionary `id` from `dir`. 1 when it was removed.
 ///
 /// # Safety

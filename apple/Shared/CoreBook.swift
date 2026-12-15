@@ -25,6 +25,46 @@ struct BookInfo: Decodable, Sendable {
     let toc: [TocEntry]
     /// The cover image's path inside the book, if it has one; its bytes come from `resource`.
     let cover: String?
+    /// The series the book says it belongs to ("" when none), and its number in it.
+    let series: String?
+    let seriesIndex: Double?
+    /// The first author for sorting, family name first ("pratchett terry").
+    let authorSort: String?
+}
+
+/// The library in series order, from the core (crate::series): each series together, a
+/// "Discworld · 3" line per book, and at most one "these look like one series" suggestion.
+struct SeriesPlan: Decodable, Equatable {
+    struct Suggestion: Decodable, Equatable {
+        let key: String
+        let names: [String]
+        let into: String
+    }
+    let order: [String]
+    let labels: [String: String]
+    let suggestion: Suggestion?
+
+    static let empty = SeriesPlan(order: [], labels: [:], suggestion: nil)
+
+    /// The person's answers to earlier suggestions, in the core's form (kept in UserDefaults).
+    struct Choices: Codable, Equatable {
+        var combine: [String: String] = [:]
+        var apart: [String] = []
+    }
+
+    struct Book: Encodable {
+        let id: String
+        let title: String
+        let series: String
+        let index: Double?
+    }
+
+    static func make(_ books: [Book], choices: Choices) -> SeriesPlan {
+        guard let b = try? JSONEncoder().encode(books), let c = try? JSONEncoder().encode(choices),
+              let json = rc_series_plan(String(decoding: b, as: UTF8.self), String(decoding: c, as: UTF8.self)) else { return .empty }
+        defer { rc_string_free(json) }
+        return (try? JSONDecoder().decode(SeriesPlan.self, from: Data(String(cString: json).utf8))) ?? .empty
+    }
 }
 
 struct CoreError: LocalizedError {

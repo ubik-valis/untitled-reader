@@ -174,7 +174,7 @@ pub fn build() -> LibraryUi {
     content.append(&title);
     content.append(&segments);
     // Search, and how the books are ordered.
-    let sort = gtk::DropDown::from_strings(&["Recently read", "Title", "Author"]);
+    let sort = gtk::DropDown::from_strings(&["Recently read", "Title", "Author", "Series"]);
     sort.set_valign(gtk::Align::Center);
     sort.update_property(&[gtk::accessible::Property::Label("Sort books")]);
     sort.set_tooltip_text(Some("Sort books"));
@@ -338,6 +338,10 @@ pub struct BookInfo {
     /// The book's identifier; empty when it has none.
     pub identifier: String,
     pub authors: String,
+    /// The first author, family name first ("pratchett terry"), for sorting.
+    pub author_sort: String,
+    pub series: String,
+    pub series_index: Option<f64>,
     pub cover: Option<gdk::Texture>,
     /// The cover's average colour (or the plain cover's), for the Glass look.
     pub tint: (u8, u8, u8),
@@ -373,6 +377,9 @@ pub fn book_info(path: &Path) -> BookInfo {
         title,
         identifier: found.identifier,
         authors: found.authors.join(", "),
+        author_sort: found.authors.first().map(|a| reader_core::series::author_sort(a)).unwrap_or_default(),
+        series: found.series,
+        series_index: found.series_index,
         cover: cover.map(|p| gdk::Texture::for_pixbuf(&p)),
         tint,
     };
@@ -476,6 +483,8 @@ struct Entry {
     record: Option<ReadRecord>,
     /// Has a reading position, from before the library kept records.
     started: bool,
+    /// "Discworld · 3" when the book is in a series.
+    series: Option<String>,
 }
 
 impl Entry {
@@ -499,10 +508,11 @@ impl Entry {
 }
 
 /// The orders the Sort list offers, in its order.
-const SORTS: [&str; 3] = ["recent", "title", "author"];
+const SORTS: [&str; 4] = ["recent", "title", "author", "series"];
 
 /// The books in the library, most recently read first, then by title; or as the person chose.
-fn entries(shared: &Shared) -> Vec<Entry> {
+/// With them, at most one "these may be one series" suggestion.
+fn entries(shared: &Shared) -> (Vec<Entry>, Option<reader_core::series::Suggestion>) {
     let names: Vec<String> = std::fs::read_dir(books_folder())
         .map(|d| d.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.to_lowercase().ends_with(".epub")).collect())
         .unwrap_or_default();
@@ -513,22 +523,79 @@ fn entries(shared: &Shared) -> Vec<Entry> {
             info: book_info(&books_folder().join(&file)),
             record: r.state.read.get(&file).cloned(),
             started: r.state.positions.contains_key(&file),
+            series: None,
             file,
         })
         .collect();
+    use reader_core::series;
+    let list: Vec<series::Entry> = books
+        .iter()
+        .map(|e| series::Entry { id: e.file.clone(), title: e.info.title.clone(), series: e.info.series.clone(), index: e.info.series_index })
+        .collect();
+    let mut plan = series::plan(&list, &series::Choices::parse(&r.state.series_choices));
+    for e in &mut books {
+        e.series = plan.labels.remove(&e.file);
+    }
     let title = |e: &Entry| e.info.title.to_lowercase();
     match r.state.library_sort.as_str() {
         "title" => books.sort_by_key(title),
-        // Books without an author last; then by title.
+        // Books without an author last; then by family name ("Pratchett, Terry" = "Terry Pratchett"), then title.
         "author" => books.sort_by(|a, b| {
-            (a.info.authors.is_empty(), a.info.authors.to_lowercase(), title(a)).cmp(&(b.info.authors.is_empty(), b.info.authors.to_lowercase(), title(b)))
+            let name = |e: &Entry| if e.info.author_sort.is_empty() { e.info.authors.to_lowercase() } else { e.info.author_sort.clone() };
+            (a.info.authors.is_empty(), name(a), title(a)).cmp(&(b.info.authors.is_empty(), name(b), title(b)))
         }),
+        // Each series together in number order, then the books without one by title.
+        "series" => {
+            let rank: std::collections::HashMap<&str, usize> = plan.order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
+            books.sort_by_key(|e| rank.get(e.file.as_str()).copied().unwrap_or(usize::MAX));
+        }
         _ => books.sort_by(|a, b| {
             let when = |e: &Entry| e.record.as_ref().map_or(0, |r| r.when);
             when(b).cmp(&when(a)).then_with(|| title(a).cmp(&title(b)))
         }),
     }
-    books
+    let suggestion = if r.state.library_sort == "series" { plan.suggestion } else { None };
+    (books, suggestion)
+}
+
+/// "These may be one series": never combined without asking; the answer is kept.
+fn series_card(shared: &Shared, s: reader_core::series::Suggestion) -> gtk::Widget {
+    let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    // Looks like the Continue reading card.
+    card.add_css_class("continue-card");
+    card.set_margin_top(12);
+    let heading = gtk::Label::new(Some("These may be one series"));
+    heading.add_css_class("book-title");
+    heading.set_xalign(0.0);
+    let names = gtk::Label::new(Some(&s.names.iter().map(|n| format!("\u{201C}{n}\u{201D}")).collect::<Vec<_>>().join(", ")));
+    names.add_css_class("meta");
+    names.set_xalign(0.0);
+    names.set_wrap(true);
+    let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let combine = gtk::Button::with_label(&format!("Combine as \u{201C}{}\u{201D}", s.into));
+    combine.add_css_class("suggested-action");
+    let apart = gtk::Button::with_label("Keep Apart");
+    buttons.append(&combine);
+    buttons.append(&apart);
+    card.append(&heading);
+    card.append(&names);
+    card.append(&buttons);
+    card.set_accessible_role(gtk::AccessibleRole::Group);
+    card.update_property(&[gtk::accessible::Property::Label("These may be one series")]);
+    for (button, join) in [(combine, true), (apart, false)] {
+        let (sh, s) = (shared.clone(), s.clone());
+        button.connect_clicked(move |_| {
+            {
+                let mut r = sh.1.borrow_mut();
+                let mut c = reader_core::series::Choices::parse(&r.state.series_choices);
+                c.answer(&s, join);
+                r.state.series_choices = c.json();
+                r.state.save();
+            }
+            reload(&sh);
+        });
+    }
+    card.upcast()
 }
 
 /// The file of the book whose cover colours Glass: the one most recently read.
@@ -540,7 +607,7 @@ pub fn recent_book(shared: &Shared) -> Option<String> {
 /// Shows the books again, after a change to the library, the shelf or the search.
 pub fn reload(shared: &Shared) {
     let lib = &shared.0.lib;
-    let all = entries(shared);
+    let (all, suggestion) = entries(shared);
     let shelf = shared.1.borrow().shelf;
     let query = lib.search.text().trim().to_lowercase();
 
@@ -555,7 +622,11 @@ pub fn reload(shared: &Shared) {
     if let Some(e) = current {
         lib.continue_slot.append(&continue_card(shared, e));
     }
-    lib.continue_slot.set_visible(current.is_some());
+    let suggestion = suggestion.filter(|_| query.is_empty());
+    if let Some(s) = suggestion.clone() {
+        lib.continue_slot.append(&series_card(shared, s));
+    }
+    lib.continue_slot.set_visible(current.is_some() || suggestion.is_some());
 
     while let Some(child) = lib.grid.first_child() {
         lib.grid.remove(&child);
@@ -607,6 +678,14 @@ fn book_tile(shared: &Shared, e: &Entry) -> gtk::Widget {
     content.set_size_request(COVER.0, -1);
     content.append(&cover(&e.info, COVER));
     content.append(&title);
+    if let Some(s) = &e.series {
+        let l = gtk::Label::new(Some(s));
+        l.add_css_class("meta");
+        l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        l.set_max_width_chars(1);
+        content.append(&l);
+    }
     if !meta.is_empty() {
         let m = gtk::Label::new(Some(&meta));
         m.add_css_class("meta");
@@ -619,7 +698,7 @@ fn book_tile(shared: &Shared, e: &Entry) -> gtk::Widget {
     button.set_halign(gtk::Align::Center);
     button.set_valign(gtk::Align::Start);
     button.update_property(&[gtk::accessible::Property::Label(&e.info.title)]);
-    let description = [e.info.authors.as_str(), meta.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(", ");
+    let description = [e.series.as_deref().unwrap_or(""), e.info.authors.as_str(), meta.as_str()].iter().filter(|t| !t.is_empty()).copied().collect::<Vec<_>>().join(", ");
     let (s, file) = (shared.clone(), e.file.clone());
     button.connect_clicked(move |_| crate::open_book(&s, &books_folder().join(&file)));
     // Remove: right-click, or the Delete key on the focused book.

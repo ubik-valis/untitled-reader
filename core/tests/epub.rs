@@ -156,3 +156,49 @@ fn status_line_names_the_chapter() {
     // (Another test in this file may have taught a speed: either form is right here.)
     assert!(s.starts_with("{\"chapter\":\"Chapter 3\",\"status\":\"") && s.contains("left in chapter · 50%"), "{s}");
 }
+
+#[test]
+fn reads_the_series_and_its_number() {
+    let book = |metadata: &str| {
+        let opf = format!(
+            r#"<?xml version="1.0"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+ <metadata xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:opf="http://www.idpf.org/2007/opf"><dc:title>Mort</dc:title>{metadata}</metadata>
+ <manifest><item id="a" href="a.html" media-type="application/xhtml+xml"/></manifest>
+ <spine><itemref idref="a"/></spine>
+</package>"#
+        );
+        let epub = Epub::new()
+            .file("META-INF/container.xml", CONTAINER)
+            .file("OEBPS/content.opf", opf.as_bytes())
+            .file("OEBPS/a.html", "<html><body><p>x</p></body></html>")
+            .build();
+        let b = Book::open_bytes(epub, ORIGIN).unwrap();
+        (b.meta.series.clone(), b.meta.series_index)
+    };
+    // EPUB 3: a collection of type series, with its place.
+    assert_eq!(
+        book(r##"<meta property="belongs-to-collection" id="c1">Discworld</meta>
+                 <meta refines="#c1" property="collection-type">series</meta>
+                 <meta refines="#c1" property="group-position">4</meta>"##),
+        ("Discworld".to_string(), Some(4.0))
+    );
+    // A set (an anthology) is not a series; Calibre's field is used then.
+    assert_eq!(
+        book(r##"<meta property="belongs-to-collection" id="s">Box Set</meta>
+                 <meta refines="#s" property="collection-type">set</meta>
+                 <meta name="calibre:series" content=" The Expanse "/>
+                 <meta name="calibre:series_index" content="2.5"/>"##),
+        ("The Expanse".to_string(), Some(2.5))
+    );
+    // A collection with no type counts; one marked series wins over it.
+    assert_eq!(
+        book(r##"<meta property="belongs-to-collection" id="x">Loose</meta>
+                 <meta property="belongs-to-collection" id="y">Proper</meta>
+                 <meta refines="#y" property="collection-type">series</meta>"##),
+        ("Proper".to_string(), None)
+    );
+    // Nothing, or a number that isn't one.
+    assert_eq!(book(""), (String::new(), None));
+    assert_eq!(book(r#"<meta name="calibre:series" content="Odd"/><meta name="calibre:series_index" content="NaN-ish"/>"#), ("Odd".to_string(), None));
+}

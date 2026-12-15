@@ -8,7 +8,8 @@ using Microsoft.UI.Xaml.Media;
 namespace UntitledReader;
 
 /// <summary>A book on the shelf: its file, what the book says about itself, and how far it has been read.</summary>
-public sealed record BookEntry(string Path, string FileName, string Title, string Authors, ImageSource? Cover, Position? Position)
+public sealed record BookEntry(string Path, string FileName, string Title, string Authors, ImageSource? Cover, Position? Position,
+    string Series = "", double? SeriesIndex = null, string AuthorSort = "")
 {
     public bool Finished => Position is { Finished: true };
     public bool Started => Position is not null && !Finished;
@@ -56,8 +57,12 @@ internal sealed class LibraryView : Grid
     /// <summary>Files and folders dropped on the library.</summary>
     public Action<List<string>>? DropBooks { get; init; }
     public string Query => search.Text;
-    /// <summary>How the shelf is ordered: "recent", "title" or "author".</summary>
+    /// <summary>How the shelf is ordered: "recent", "title", "author" or "series".</summary>
     public string Order { get; set; } = "recent";
+    /// <summary>The person's answers to "these may be one series" (CoreBook.AnswerSeries), kept by the window.</summary>
+    public string SeriesChoices { get; set; } = "{}";
+    public Action<string>? SeriesChoicesChanged { get; init; }
+    private SeriesPlan series = SeriesPlan.Empty;
     public Action<string>? OrderChanged { get; init; }
     /// <summary>Books that can be removed (the app's own copies; books in library folders stay where they are).</summary>
     public Func<BookEntry, bool>? CanRemove { get; init; }
@@ -182,7 +187,7 @@ internal sealed class LibraryView : Grid
         menu.Items.Add(new MenuFlyoutSeparator());
         var sort = new MenuFlyoutSubItem { Text = "Sort By", Icon = new FontIcon { Glyph = "\uE8CB" } };
         var orders = new List<(string Key, RadioMenuFlyoutItem Item)>();
-        foreach (var (key, text) in new[] { ("recent", "Recently Read"), ("title", "Title"), ("author", "Author") })
+        foreach (var (key, text) in new[] { ("recent", "Recently Read"), ("title", "Title"), ("author", "Author"), ("series", "Series") })
         {
             var item = new RadioMenuFlyoutItem { Text = text, GroupName = "sort" };
             item.Click += (_, _) =>
@@ -252,11 +257,16 @@ internal sealed class LibraryView : Grid
             .Where(b => q.Length == 0 || b.Title.Contains(q, StringComparison.CurrentCultureIgnoreCase) || b.Authors.Contains(q, StringComparison.CurrentCultureIgnoreCase))
             .ToList();
         var byText = StringComparer.CurrentCultureIgnoreCase;
+        series = CoreBook.Series(books.Select(b => (b.FileName, b.Title, b.Series, b.SeriesIndex)), SeriesChoices);
+        var rank = new Dictionary<string, int>();
+        for (var i = 0; i < series.Order.Count; i++) rank.TryAdd(series.Order[i], i);
         shown = Order switch
         {
             "title" => shown.OrderBy(b => b.Title, byText).ToList(),
-            // Books without an author last; then by title.
-            "author" => shown.OrderBy(b => b.Authors.Length == 0).ThenBy(b => b.Authors, byText).ThenBy(b => b.Title, byText).ToList(),
+            // Books without an author last; then by family name ("Pratchett, Terry" = "Terry Pratchett"), then title.
+            "author" => shown.OrderBy(b => b.Authors.Length == 0).ThenBy(b => b.AuthorSort.Length > 0 ? b.AuthorSort : b.Authors, byText).ThenBy(b => b.Title, byText).ToList(),
+            // Each series together in number order, then the books without one by title.
+            "series" => shown.OrderBy(b => rank.GetValueOrDefault(b.FileName, int.MaxValue)).ToList(),
             _ => shown,
         };
 
@@ -270,6 +280,8 @@ internal sealed class LibraryView : Grid
             // Continue reading: the book read most recently, if it isn't finished.
             if (Current != Section.Finished && q.Length == 0 && books.FirstOrDefault(b => b.Position is { ReadAt: > 0 }) is { Started: true } last)
                 extras.Children.Add(ContinueCard(last));
+            if (Order == "series" && q.Length == 0 && series.Suggestion is { } suggestion)
+                extras.Children.Add(SeriesCard(suggestion));
             var count = shown.Count == 0
                 ? (q.Length > 0 ? $"No books match \u201C{q}\u201D." : Current == Section.Finished ? "No finished books yet." : "No books being read right now.")
                 : shown.Count == 1 ? "1 book" : $"{shown.Count} books";
@@ -286,6 +298,48 @@ internal sealed class LibraryView : Grid
 
         shelf.Items.Clear();
         foreach (var b in shown) shelf.Items.Add(Card(b));
+    }
+
+    /// <summary>"These may be one series": never combined without asking; the answer is kept.</summary>
+    private UIElement SeriesCard(SeriesSuggestion s)
+    {
+        var card = new StackPanel
+        {
+            Spacing = 8,
+            Padding = new Thickness(16),
+            Margin = new Thickness(0, 16, 0, 0),
+            CornerRadius = new CornerRadius(Palette.CardRadius),
+            Background = Palette.Brush(look.SurfaceRaised),
+            BorderBrush = Palette.Brush(look.Separator),
+            BorderThickness = new Thickness(look.HighContrast || look.Glass ? 1 : 0),
+        };
+        AutomationProperties.SetName(card, "These may be one series");
+        card.Children.Add(new TextBlock { Text = "These may be one series", FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold, Foreground = Palette.Brush(look.Text) });
+        card.Children.Add(new TextBlock
+        {
+            Text = string.Join(", ", s.Names.Select(n => $"\u201C{n}\u201D")),
+            FontSize = 13,
+            Foreground = Palette.Brush(look.Secondary),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        var combine = new Button { Content = $"Combine as \u201C{s.Into}\u201D", Style = (Style)Application.Current.Resources["AccentButtonStyle"] };
+        combine.Click += (_, _) => Answer(s, true);
+        var apart = new Button { Content = "Keep Apart" };
+        apart.Click += (_, _) => Answer(s, false);
+        look.Focus(combine);
+        look.Focus(apart);
+        buttons.Children.Add(combine);
+        buttons.Children.Add(apart);
+        card.Children.Add(buttons);
+        return card;
+    }
+
+    private void Answer(SeriesSuggestion s, bool combine)
+    {
+        SeriesChoices = CoreBook.AnswerSeries(SeriesChoices, s, combine);
+        SeriesChoicesChanged?.Invoke(SeriesChoices);
+        Render();
     }
 
     private UIElement Empty()
@@ -397,6 +451,9 @@ internal sealed class LibraryView : Grid
             MaxLines = 2,
             Margin = new Thickness(0, 10, 0, 0),
         });
+        var seriesLine = series.Labels.GetValueOrDefault(b.FileName);
+        if (seriesLine is not null)
+            stack.Children.Add(new TextBlock { Text = seriesLine, FontSize = 12, Foreground = Palette.Brush(look.Secondary), TextTrimming = TextTrimming.CharacterEllipsis, MaxLines = 1 });
         stack.Children.Add(new TextBlock
         {
             Text = b.Meta,
@@ -415,7 +472,7 @@ internal sealed class LibraryView : Grid
         };
         // The item's name is the book's own title (the smoke test finds it by that); the rest is help text.
         AutomationProperties.SetName(item, b.Title);
-        AutomationProperties.SetHelpText(item, b.Authors.Length > 0 ? $"{b.Authors}, {b.Meta}" : b.Meta);
+        AutomationProperties.SetHelpText(item, string.Join(", ", new[] { seriesLine ?? "", b.Authors, b.Meta }.Where(s => s.Length > 0)));
         look.Focus(item);
         return item;
     }

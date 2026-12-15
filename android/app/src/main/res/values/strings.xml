@@ -24,6 +24,10 @@
     <string name="sort_recent">Recently read</string>
     <string name="sort_title">Title</string>
     <string name="sort_author">Author</string>
+    <string name="sort_series">Series</string>
+    <string name="series_suggestion">These may be one series</string>
+    <string name="series_combine">Combine as “%1$s”</string>
+    <string name="series_apart">Keep Apart</string>
     <string name="remove">Remove</string>
     <string name="remove_action">Remove from this device</string>
     <string name="remove_question">Remove “%1$s” from this device?</string>

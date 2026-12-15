@@ -333,6 +333,15 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_dictRemove(env: *mu
     })
 }
 
+/// The library in series order, with at most one "these look like one series" suggestion.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_seriesPlan(env: *mut JNIEnv, _: jclass, books: jstring, choices: jstring) -> jstring {
+    guard(ptr::null_mut(), || match (unsafe { get_string(env, books) }, unsafe { get_string(env, choices) }) {
+        (Some(b), Some(c)) => unsafe { new_string(env, &crate::series::plan_json(&b, &c)) },
+        _ => ptr::null_mut(),
+    })
+}
+
 /// Time left: this device's reading speed (crate::pace), for the app to keep, and back.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_paceGet(env: *mut JNIEnv, _: jclass) -> jstring {

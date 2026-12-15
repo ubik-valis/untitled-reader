@@ -24,6 +24,8 @@ pub struct Info {
     pub cover: bool,
     /// The book could be opened.
     pub ok: bool,
+    pub series: String,
+    pub series_index: Option<f64>,
 }
 
 /// The cache entry's name for a book file: its path, size and change time. `None` when the file
@@ -42,7 +44,8 @@ pub fn thumb_path(cache: &Path, path: &Path) -> Option<PathBuf> {
 /// The book's details, from the cache when the file hasn't changed, otherwise read from the book
 /// and kept. Never fails: an unreadable book has its file name as title and `ok: false`.
 pub fn info(cache: &Path, path: &Path) -> Info {
-    let entry = key(path).map(|k| cache.join("info").join(format!("{k}.json")));
+    // "info-2": entries since series were added (older ones have no series and are read again).
+    let entry = key(path).map(|k| cache.join("info-2").join(format!("{k}.json")));
     if let Some(known) = entry.as_ref().and_then(|e| std::fs::read_to_string(e).ok()).and_then(|t| parse(&t)) {
         return known;
     }
@@ -65,9 +68,20 @@ fn read(path: &Path) -> Info {
                 language: b.meta.language.clone(),
                 cover: b.meta.cover.is_some(),
                 ok: true,
+                series: b.meta.series.trim().to_string(),
+                series_index: b.meta.series_index,
             }
         }
-        _ => Info { title: stem(), authors: Vec::new(), identifier: String::new(), language: String::new(), cover: false, ok: false },
+        _ => Info {
+            title: stem(),
+            authors: Vec::new(),
+            identifier: String::new(),
+            language: String::new(),
+            cover: false,
+            ok: false,
+            series: String::new(),
+            series_index: None,
+        },
     }
 }
 
@@ -88,6 +102,15 @@ fn json(info: &Info, thumb: Option<&Path>) -> String {
     out.push_str(",\"language\":");
     crate::json::string(&mut out, &info.language);
     out.push_str(&format!(",\"cover\":{},\"ok\":{}", info.cover, info.ok));
+    out.push_str(",\"series\":");
+    crate::json::string(&mut out, &info.series);
+    match info.series_index {
+        Some(i) if i.is_finite() => out.push_str(&format!(",\"seriesIndex\":{i}")),
+        _ => out.push_str(",\"seriesIndex\":null"),
+    }
+    // For sorting by author: family name first ("pratchett terry").
+    out.push_str(",\"authorSort\":");
+    crate::json::string(&mut out, &info.authors.first().map(|a| crate::series::author_sort(a)).unwrap_or_default());
     if let Some(t) = thumb {
         out.push_str(",\"thumb\":");
         crate::json::string(&mut out, &t.to_string_lossy());
@@ -110,6 +133,11 @@ fn parse(text: &str) -> Option<Info> {
         language: v.str("language")?.to_string(),
         cover: flag("cover"),
         ok: flag("ok"),
+        series: v.str("series").unwrap_or("").to_string(),
+        series_index: match v.get("seriesIndex") {
+            Some(crate::json::Value::Num(n)) if n.is_finite() => Some(*n),
+            _ => None,
+        },
     })
 }
 
@@ -142,21 +170,21 @@ mod tests {
         std::fs::write(&bad, b"not a zip").unwrap();
         let first = info(&cache, &bad);
         assert_eq!((first.title.as_str(), first.ok), ("Broken Book", false));
-        assert_eq!(std::fs::read_dir(cache.join("info")).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(cache.join("info-2")).unwrap().count(), 1);
         // A kept entry is used as it is (here: edited by hand to show it isn't read again).
-        let entry = std::fs::read_dir(cache.join("info")).unwrap().next().unwrap().unwrap().path();
+        let entry = std::fs::read_dir(cache.join("info-2")).unwrap().next().unwrap().unwrap().path();
         std::fs::write(&entry, json(&Info { title: "Kept".into(), ..first.clone() }, None)).unwrap();
         assert_eq!(info(&cache, &bad).title, "Kept");
         // A changed file is read again.
         std::fs::write(&bad, b"still not a zip, but longer").unwrap();
         assert_eq!(info(&cache, &bad).title, "Broken Book");
         // A damaged entry is read again, not trusted.
-        for e in std::fs::read_dir(cache.join("info")).unwrap() {
+        for e in std::fs::read_dir(cache.join("info-2")).unwrap() {
             std::fs::write(e.unwrap().path(), "{\"title\":").unwrap();
         }
         assert_eq!(info(&cache, &bad).title, "Broken Book");
         // The JSON for apps round-trips, with odd characters.
-        let odd = Info { title: "A \"quoted\"\ntitle".into(), authors: vec!["Ann".into(), "Bo".into()], identifier: "urn:x".into(), language: "de".into(), cover: true, ok: true };
+        let odd = Info { title: "A \"quoted\"\ntitle".into(), authors: vec!["Ann".into(), "Bo".into()], identifier: "urn:x".into(), language: "de".into(), cover: true, ok: true, series: "The \"Odd\" Saga".into(), series_index: Some(2.5) };
         assert_eq!(parse(&json(&odd, Some(Path::new("/c/x.png")))), Some(odd));
         let text = info_json(&cache, &bad);
         assert!(text.contains("\"thumb\":") && text.ends_with(".png\"}"), "{text}");

@@ -66,6 +66,11 @@ char *rc_shelf_info(const char *cache_dir, const char *path);
 char *rc_dict_install(const char *dir, const char *paths);
 char *rc_dict_lookup(const char *dir, const char *word);
 int rc_dict_remove(const char *dir, const char *id);
+/* The library in series order. books: [{"id","title","series","index"}]; choices: the person's
+   earlier answers {"combine":{spelling:shown},"apart":[key]}. Answers {"order":[ids],
+   "labels":{id:"Discworld · 3"},"suggestion":{"key","names":[...],"into"}|null}. Free with
+   rc_string_free. */
+char *rc_series_plan(const char *books, const char *choices);
 /* Time left: this device's reading speed ("wpm|turns"), learnt from page turns while the
    status line is asked for. Keep it between launches: rc_pace_get (free with rc_string_free)
    when the reader closes, rc_pace_set at launch. Never sent anywhere. */

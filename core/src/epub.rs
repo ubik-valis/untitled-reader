@@ -51,6 +51,11 @@ pub struct Metadata {
     pub spine: Vec<SpineItem>,
     pub toc: Vec<TocEntry>,
     pub cover: Option<String>,
+    /// The series the book belongs to (EPUB 3 `belongs-to-collection` of type series, or
+    /// Calibre's `calibre:series`); empty when it says none.
+    pub series: String,
+    /// The book's number in the series (`group-position`, `calibre:series_index`).
+    pub series_index: Option<f64>,
 }
 
 struct Item {
@@ -154,6 +159,11 @@ impl Book {
         let mut by_id: HashMap<&str, (String, Option<&str>)> = HashMap::new();
         let mut nav_path = None;
         let mut cover_id = None;
+        // EPUB 3 collections: (id, name), and what refines them: (id, property, value).
+        let mut collections: Vec<(Option<&str>, String)> = Vec::new();
+        let mut refines: Vec<(&str, &str, String)> = Vec::new();
+        let mut calibre_series = String::new();
+        let mut calibre_index = None;
 
         for n in root.descendants().filter(|n| n.is_element()) {
             let ns = n.tag_name().namespace();
@@ -179,6 +189,16 @@ impl Book {
                     if n.attribute("name") == Some("cover") {
                         cover_id = n.attribute("content");
                     }
+                    match (n.attribute("property"), n.attribute("refines")) {
+                        (Some("belongs-to-collection"), None) => collections.push((n.attribute("id"), text_of(n))),
+                        (Some(p), Some(r)) => refines.push((r.trim_start_matches('#'), p, text_of(n))),
+                        _ => {}
+                    }
+                    match n.attribute("name") {
+                        Some("calibre:series") => calibre_series = n.attribute("content").unwrap_or("").trim().to_string(),
+                        Some("calibre:series_index") => calibre_index = n.attribute("content").and_then(|c| c.trim().parse::<f64>().ok()).filter(|i| i.is_finite()),
+                        _ => {}
+                    }
                 }
                 (Some(OPF_NS), "item") => {
                     let (Some(id), Some(href)) = (n.attribute("id"), n.attribute("href")) else { continue };
@@ -199,6 +219,36 @@ impl Book {
         }
         if meta.cover.is_none() {
             meta.cover = cover_id.and_then(|id| by_id.get(id)).map(|(p, _)| p.clone());
+        }
+        // A collection that says it is a series wins over one that says nothing, which wins
+        // over Calibre's field; a "set" (a box set, an anthology) is not a series.
+        let refined = |id: Option<&str>, prop: &str| id.and_then(|id| refines.iter().find(|r| r.0 == id && r.1 == prop)).map(|r| r.2.trim().to_string());
+        let mut best: Option<(u8, String, Option<f64>)> = None;
+        for (id, name) in &collections {
+            let name = name.trim();
+            if name.is_empty() {
+                continue;
+            }
+            let rank = match refined(*id, "collection-type").as_deref() {
+                Some("series") => 2,
+                None => 1,
+                Some(_) => 0,
+            };
+            if rank > 0 && best.as_ref().is_none_or(|b| rank > b.0) {
+                let index = refined(*id, "group-position").and_then(|p| p.parse::<f64>().ok()).filter(|i| i.is_finite());
+                best = Some((rank, name.to_string(), index));
+            }
+        }
+        match best {
+            Some((_, name, index)) => {
+                meta.series = name;
+                meta.series_index = index.or(if calibre_series.is_empty() { None } else { calibre_index });
+            }
+            None if !calibre_series.is_empty() => {
+                meta.series = calibre_series;
+                meta.series_index = calibre_index;
+            }
+            None => {}
         }
 
         let spine = root

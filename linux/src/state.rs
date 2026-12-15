@@ -140,6 +140,8 @@ pub struct State {
     pub pace: String,
     /// How the library is ordered: "recent" (the default), "title" or "author".
     pub library_sort: String,
+    /// Answers to "these may be one series" (reader_core::series::Choices as JSON).
+    pub series_choices: String,
     /// The page theme picked in the reader; `None` follows the look ([`Look::page`]).
     pub theme: Option<Theme>,
     pub appearance: Appearance,
@@ -160,6 +162,7 @@ impl Default for State {
             typography: String::new(),
             pace: String::new(),
             library_sort: "recent".into(),
+            series_choices: String::new(),
             theme: None,
             appearance: Appearance::Automatic,
             positions: HashMap::new(),
@@ -225,7 +228,8 @@ impl State {
                 "font_size" => s.font_size = v.parse().unwrap_or(19).clamp(12, 40),
                 "theme" => s.theme = Theme::ALL.into_iter().find(|t| t.key() == v),
                 "pace" => s.pace = reader_core::pace::Pace::parse(v).to_text(),
-                "library_sort" if matches!(v, "recent" | "title" | "author") => s.library_sort = v.to_string(),
+                "library_sort" if matches!(v, "recent" | "title" | "author" | "series") => s.library_sort = v.to_string(),
+                "series_choices" => s.series_choices = reader_core::series::Choices::parse(v).json(),
                 "typography" => {
                     if State::valid_typography(v) {
                         s.typography = v.to_string();
@@ -262,6 +266,9 @@ impl State {
 
     pub fn serialize(&self) -> String {
         let mut out = format!("font_size={}\n", self.font_size);
+        if !self.series_choices.is_empty() {
+            out.push_str(&format!("series_choices={}\n", self.series_choices));
+        }
         if self.library_sort != "recent" {
             out.push_str(&format!("library_sort={}\n", self.library_sort));
         }
@@ -448,6 +455,9 @@ mod tests {
         let s = State { library_sort: "author".into(), ..State::default() };
         assert_eq!(State::parse(&s.serialize()).library_sort, "author");
         assert_eq!(State::parse("library_sort=size\n").library_sort, "recent");
+        let s = State { library_sort: "series".into(), series_choices: r#"{"combine":{"a=b":"A"},"apart":["x"]}"#.into(), ..State::default() };
+        let back = State::parse(&s.serialize());
+        assert_eq!((back.library_sort.as_str(), back.series_choices.as_str()), ("series", r#"{"combine":{"a=b":"A"},"apart":["x"]}"#));
         // The reading speed is kept; a broken one is a new reader.
         let s = State { pace: "231.5|12".into(), ..State::default() };
         assert_eq!(State::parse(&s.serialize()).pace, "231.5|12");

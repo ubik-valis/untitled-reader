@@ -2,7 +2,8 @@
 //! a dependency.
 //!
 //! ```json
-//! {"title":"…","authors":["…"],"language":"en","rtl":false,"fixedLayout":false,
+//! {"title":"…","authors":["…"],"language":"en","identifier":"…","series":"…","seriesIndex":3|null,
+//!  "rtl":false,"fixedLayout":false,
 //!  "cover":"OEBPS/cover.jpg"|null,
 //!  "spine":[{"href":"OEBPS/ch1.xhtml","linear":true,"size":12345}],
 //!  "toc":[{"title":"…","href":"OEBPS/ch1.xhtml#s1","children":[…]}]}
@@ -69,6 +70,16 @@ pub fn metadata(m: &Metadata) -> String {
     string(&mut out, &m.language);
     out.push_str(",\"identifier\":");
     string(&mut out, &m.identifier);
+    out.push_str(",\"authorSort\":");
+    string(&mut out, &m.authors.first().map(|a| crate::series::author_sort(a)).unwrap_or_default());
+    out.push_str(",\"series\":");
+    string(&mut out, &m.series);
+    match m.series_index {
+        Some(i) if i.is_finite() => {
+            let _ = write!(out, ",\"seriesIndex\":{i}");
+        }
+        _ => out.push_str(",\"seriesIndex\":null"),
+    }
     let _ = write!(out, ",\"rtl\":{},\"fixedLayout\":{},\"cover\":", m.rtl, m.fixed_layout);
     match &m.cover {
         Some(c) => string(&mut out, c),

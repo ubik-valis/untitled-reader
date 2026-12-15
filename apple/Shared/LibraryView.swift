@@ -18,6 +18,10 @@ final class Library {
         /// The chapter of that position, if the contents name it.
         let chapter: String?
         let lastRead: Date?
+        var series = ""
+        var seriesIndex: Double?
+        /// The first author, family name first, for sorting ("" when unknown: `author` is used).
+        var authorSort = ""
         var id: String { url.lastPathComponent }
 
         var finished: Bool { (progress ?? 0) >= 0.995 }
@@ -32,6 +36,7 @@ final class Library {
 
         static func == (a: Entry, b: Entry) -> Bool {
             a.url == b.url && a.title == b.title && a.progress == b.progress && a.lastRead == b.lastRead
+                && a.series == b.series && a.seriesIndex == b.seriesIndex
         }
         func hash(into h: inout Hasher) { h.combine(url) }
     }
@@ -44,10 +49,14 @@ final class Library {
         let sizes: [UInt64]
         /// Chapter titles by spine index (as text: JSON keys).
         let chapters: [String: String]
+        var series: String?
+        var seriesIndex: Double?
+        var authorSort: String?
         func meta(cover: CGImage?) -> Meta {
             var c: [Int: String] = [:]
             for (k, v) in chapters { if let i = Int(k) { c[i] = v } }
-            return Meta(title: title, author: author, identifier: identifier, cover: cover, sizes: sizes, chapters: c)
+            return Meta(title: title, author: author, identifier: identifier, cover: cover, sizes: sizes, chapters: c,
+                        series: series ?? "", seriesIndex: seriesIndex, authorSort: authorSort ?? "")
         }
     }
 
@@ -60,9 +69,46 @@ final class Library {
         let sizes: [UInt64]
         /// Chapter titles by spine index, from the contents.
         let chapters: [Int: String]
+        var series = ""
+        var seriesIndex: Double?
+        var authorSort = ""
     }
 
-    private(set) var books: [Entry] = []
+    private(set) var books: [Entry] = [] {
+        didSet { if books != oldValue { updateSeries() } }
+    }
+    /// Series order, "Discworld · 3" lines and the open suggestion, with the person's choices.
+    private(set) var series = SeriesPlan.empty
+
+    nonisolated static let seriesChoicesKey = "seriesChoices"
+
+    static var seriesChoices: SeriesPlan.Choices {
+        get {
+            UserDefaults.standard.data(forKey: seriesChoicesKey).flatMap { try? JSONDecoder().decode(SeriesPlan.Choices.self, from: $0) } ?? .init()
+        }
+        set { UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: seriesChoicesKey) }
+    }
+
+    static func seriesPlan(_ entries: [Entry], choices: SeriesPlan.Choices) -> SeriesPlan {
+        SeriesPlan.make(entries.map { .init(id: $0.id, title: $0.title, series: $0.series, index: $0.seriesIndex) }, choices: choices)
+    }
+
+    private func updateSeries() {
+        series = Library.seriesPlan(books, choices: Library.seriesChoices)
+    }
+
+    /// The answer to "these look like one series": show every spelling as one name, or stop
+    /// asking about them. Nothing in the books changes.
+    func answer(_ s: SeriesPlan.Suggestion, combine: Bool) {
+        var c = Library.seriesChoices
+        if combine {
+            for n in s.names where n != s.into { c.combine[n] = s.into }
+        } else if !c.apart.contains(s.key) {
+            c.apart.append(s.key)
+        }
+        Library.seriesChoices = c
+        updateSeries()
+    }
     private var metas: [String: Meta] = [:]
     /// What earlier launches read from each book, so the library shows at once.
     private var stored: [String: StoredMeta] = Library.loadStored()
@@ -103,30 +149,38 @@ final class Library {
 
     /// How the library is ordered (kept in UserDefaults "librarySort").
     enum Order: String, CaseIterable, Identifiable {
-        case recent, title, author
+        case recent, title, author, series
         var id: String { rawValue }
         var label: String {
             switch self {
             case .recent: "Recently Read"
             case .title: "Title"
             case .author: "Author"
+            case .series: "Series"
             }
         }
     }
 
-    static func sorted(_ entries: [Entry], by order: Order) -> [Entry] {
+    static func sorted(_ entries: [Entry], by order: Order, plan: SeriesPlan? = nil) -> [Entry] {
         let byTitle = { (a: Entry, b: Entry) in a.title.localizedStandardCompare(b.title) == .orderedAscending }
         switch order {
         case .recent: return sorted(entries)
         case .title: return entries.sorted(by: byTitle)
         case .author:
-            // Books without an author last; then by title.
+            // Books without an author last; then by title. Family name first, so "Terry
+            // Pratchett" and "Pratchett, Terry" are one author.
+            let name = { (e: Entry) in e.authorSort.isEmpty ? e.author : e.authorSort }
             return entries.sorted { a, b in
                 if a.author.isEmpty != b.author.isEmpty { return b.author.isEmpty }
                 // The same name in other letter case is the same author.
-                let c = a.author.compare(b.author, options: [.caseInsensitive, .numeric, .diacriticInsensitive], locale: .current)
+                let c = name(a).compare(name(b), options: [.caseInsensitive, .numeric, .diacriticInsensitive], locale: .current)
                 return c == .orderedSame ? byTitle(a, b) : c == .orderedAscending
             }
+        case .series:
+            // Each series together in number order, then the books without one by title.
+            let p = plan ?? seriesPlan(entries, choices: seriesChoices)
+            let rank = Dictionary(p.order.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+            return entries.sorted { rank[$0.id, default: .max] < rank[$1.id, default: .max] }
         }
     }
 
@@ -172,7 +226,8 @@ final class Library {
             chapter = meta.chapters[position.spine]
         }
         return Entry(url: url, title: meta.title, author: meta.author, cover: meta.cover,
-                     progress: progress, chapter: chapter, lastRead: Positions.lastRead(for: id))
+                     progress: progress, chapter: chapter, lastRead: Positions.lastRead(for: id),
+                     series: meta.series, seriesIndex: meta.seriesIndex, authorSort: meta.authorSort)
     }
 
     /// Reads covers and details off the main thread, 20 books at a time, then shows them.
@@ -238,7 +293,10 @@ final class Library {
                            author: book.info.authors.joined(separator: ", "),
                            identifier: book.info.identifier,
                            sizes: book.info.spine.map(\.size),
-                           chapters: chapters)
+                           chapters: chapters,
+                           series: book.info.series ?? "",
+                           seriesIndex: book.info.seriesIndex,
+                           authorSort: book.info.authorSort ?? "")
         return (s, book.info.cover.flatMap { Library.coverImage(book: book, path: $0) })
     }
 
@@ -259,7 +317,7 @@ final class Library {
         CGImageDestinationFinalize(dest)
     }
 
-    nonisolated private static var storedFile: URL { cacheFolder.appendingPathComponent("books.json") }
+    nonisolated private static var storedFile: URL { cacheFolder.appendingPathComponent("books-2.json") }
 
     nonisolated private static func loadStored() -> [String: StoredMeta] {
         guard let data = try? Data(contentsOf: storedFile) else { return [:] }
@@ -673,7 +731,7 @@ struct LibraryView: View {
         let found = library.books.filter { e in
             shelf.contains(e) && (q.isEmpty || e.title.localizedStandardContains(q) || e.author.localizedStandardContains(q))
         }
-        return order == .recent ? found : Library.sorted(found, by: order)
+        return order == .recent ? found : Library.sorted(found, by: order, plan: library.series)
     }
 
     /// The book to continue: the most recently read one that isn't finished.
@@ -705,6 +763,7 @@ struct LibraryView: View {
                     empty
                 } else {
                     if let book = continueBook { continueCard(book) }
+                    if order == .series, search.isEmpty, let s = library.series.suggestion { seriesSuggestion(s) }
                     grid(compact: compact)
                 }
             }
@@ -901,19 +960,42 @@ struct LibraryView: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: compact ? 100 : 130, maximum: 170), spacing: 18, alignment: .top)],
                       alignment: .leading, spacing: 22) {
                 ForEach(items) { e in
-                    Button { openBook(e) } label: { BookCell(entry: e) }
+                    Button { openBook(e) } label: { BookCell(entry: e, series: library.series.labels[e.id]) }
                         .buttonStyle(.plain)
                         .contextMenu {
                             Button("Remove from This Device…", systemImage: "trash", role: .destructive) { removing = e }
                         }
                         .accessibilityAction(named: "Remove from This Device") { removing = e }
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel([e.title, e.author, e.meta].filter { !$0.isEmpty }.joined(separator: ", "))
+                        .accessibilityLabel([e.title, library.series.labels[e.id] ?? "", e.author, e.meta].filter { !$0.isEmpty }.joined(separator: ", "))
                         .accessibilityHint("Opens the book")
                         .accessibilityAddTraits(.isButton)
                 }
             }
         }
+    }
+
+    /// "These may be one series": never merged without asking; the answer is kept.
+    private func seriesSuggestion(_ s: SeriesPlan.Suggestion) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("These may be one series")
+                .font(.headline)
+                .foregroundStyle(look.textColor)
+            Text(s.names.map { "“\($0)”" }.formatted(.list(type: .and)))
+                .font(.subheadline)
+                .foregroundStyle(look.secondaryColor)
+            HStack(spacing: 10) {
+                Button("Combine as “\(s.into)”") { library.answer(s, combine: true) }
+                    .buttonStyle(.borderedProminent)
+                    .tint(look.accentColor)
+                Button("Keep Apart") { library.answer(s, combine: false) }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(look.raisedColor, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .contain)
     }
 
     private var emptyShelfText: String {
@@ -937,6 +1019,8 @@ struct LibraryView: View {
 /// A book on the shelf: cover, title, one line of meta.
 private struct BookCell: View {
     let entry: Library.Entry
+    /// "Discworld · 3" when the book is in a series.
+    var series: String?
     @Environment(\.look) private var look
 
     var body: some View {
@@ -947,6 +1031,12 @@ private struct BookCell: View {
                 .foregroundStyle(look.textColor)
                 .lineLimit(2)
                 .multilineTextAlignment(.leading)
+            if let series {
+                Text(series)
+                    .font(.caption)
+                    .foregroundStyle(look.secondaryColor)
+                    .lineLimit(1)
+            }
             HStack(spacing: 4) {
                 if entry.finished {
                     Image(systemName: "checkmark").accessibilityHidden(true)

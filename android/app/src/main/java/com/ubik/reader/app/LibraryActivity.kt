@@ -52,13 +52,32 @@ class LibraryActivity : Activity(), Sync.Listener {
         val progress: Float,
         val chapter: String,
         val finished: Boolean,
+        val series: String = "",
+        val seriesIndex: Double? = null,
+        /** The first author, family name first ("pratchett terry"), for sorting. */
+        val authorSort: String = "",
     ) {
         val key = "${file.name}|${file.length()}|${file.lastModified()}"
         val reading get() = opened > 0 && !finished
     }
 
     /** [cover]: where the small cover picture is kept (made once from the book), or null when it has none. */
-    private data class Info(val title: String, val authors: String, val cover: String?)
+    private data class Info(
+        val title: String,
+        val authors: String,
+        val cover: String?,
+        val series: String = "",
+        val seriesIndex: Double? = null,
+        val authorSort: String = "",
+    )
+
+    /** "These may be one series": spellings, and the name to show them all as. */
+    private class Suggestion(val key: String, val names: List<String>, val into: String)
+
+    /** Book file name → "Discworld · 3"; the order for Series; the open suggestion. */
+    private var seriesLabels: Map<String, String> = emptyMap()
+    private var seriesOrder: Map<String, Int> = emptyMap()
+    private var suggestion: Suggestion? = null
 
     private lateinit var look: Look
     private var wide = false
@@ -408,10 +427,10 @@ class LibraryActivity : Activity(), Sync.Listener {
 
     /** Recently read (the default), title or author; kept in the preferences. */
     private fun chooseOrder() {
-        val keys = arrayOf("recent", "title", "author")
+        val keys = arrayOf("recent", "title", "author", "series")
         val prefs = getSharedPreferences("reader", Context.MODE_PRIVATE)
         val now = keys.indexOf(prefs.getString("librarySort", "recent")).coerceAtLeast(0)
-        val names = arrayOf(getString(R.string.sort_recent), getString(R.string.sort_title), getString(R.string.sort_author))
+        val names = arrayOf(getString(R.string.sort_recent), getString(R.string.sort_title), getString(R.string.sort_author), getString(R.string.sort_series))
         AlertDialog.Builder(this).setTitle(R.string.sort_by)
             .setSingleChoiceItems(names, now) { d, which ->
                 prefs.edit().putString("librarySort", keys[which]).apply()
@@ -517,7 +536,11 @@ class LibraryActivity : Activity(), Sync.Listener {
         val own = runCatching {
             val j = org.json.JSONObject(Core.shelfInfo(java.io.File(cacheDir, "shelf").path, f.path) ?: "{}")
             val authors = j.optJSONArray("authors")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
-            Info(j.optString("title").trim(), authors.joinToString(", "), j.optString("thumb").takeIf { j.optBoolean("cover") && it.isNotEmpty() })
+            Info(
+                j.optString("title").trim(), authors.joinToString(", "), j.optString("thumb").takeIf { j.optBoolean("cover") && it.isNotEmpty() },
+                j.optString("series").trim(), if (j.isNull("seriesIndex")) null else j.optDouble("seriesIndex").takeIf { it.isFinite() },
+                j.optString("authorSort"),
+            )
         }.getOrDefault(Info("", "", null))
         if (own.title.isEmpty()) own.copy(title = f.nameWithoutExtension) else own
     }
@@ -533,10 +556,50 @@ class LibraryActivity : Activity(), Sync.Listener {
                 p.getFloat("progress.${f.name}", 0f),
                 p.getString("chapter.${f.name}", "") ?: "",
                 p.getBoolean("finished.${f.name}", false),
+                info.series, info.seriesIndex, info.authorSort,
             )
         } ?: emptyList()
         val collator = java.text.Collator.getInstance()
         entries = found.sortedWith(compareByDescending<Entry> { it.opened }.then(compareBy<Entry, String>(collator) { it.title }))
+        planSeries()
+        show()
+    }
+
+    /** Series order, "Discworld · 3" lines and the open suggestion, with the person's earlier answers. */
+    private fun planSeries() {
+        val books = org.json.JSONArray()
+        for (e in entries) {
+            books.put(org.json.JSONObject().put("id", e.file.name).put("title", e.title).put("series", e.series).apply {
+                e.seriesIndex?.let { put("index", it) }
+            })
+        }
+        val choices = getSharedPreferences("reader", Context.MODE_PRIVATE).getString("seriesChoices", "{}") ?: "{}"
+        val plan = runCatching { org.json.JSONObject(Core.seriesPlan(books.toString(), choices) ?: "{}") }.getOrNull()
+        val order = plan?.optJSONArray("order")
+        seriesOrder = if (order == null) emptyMap() else (0 until order.length()).associate { order.optString(it) to it }
+        val labels = plan?.optJSONObject("labels")
+        seriesLabels = labels?.keys()?.asSequence()?.associateWith { labels.optString(it) } ?: emptyMap()
+        suggestion = plan?.optJSONObject("suggestion")?.let { s ->
+            val names = s.optJSONArray("names") ?: return@let null
+            Suggestion(s.optString("key"), (0 until names.length()).map { names.optString(it) }, s.optString("into"))
+        }
+    }
+
+    /** The answer to a suggestion: show every spelling as one name, or stop asking. Books don't change. */
+    private fun answer(s: Suggestion, combine: Boolean) {
+        val prefs = getSharedPreferences("reader", Context.MODE_PRIVATE)
+        val choices = runCatching { org.json.JSONObject(prefs.getString("seriesChoices", "{}") ?: "{}") }.getOrDefault(org.json.JSONObject())
+        if (combine) {
+            val map = choices.optJSONObject("combine") ?: org.json.JSONObject()
+            for (n in s.names) if (n != s.into) map.put(n, s.into)
+            choices.put("combine", map)
+        } else {
+            val apart = choices.optJSONArray("apart") ?: org.json.JSONArray()
+            if ((0 until apart.length()).none { apart.optString(it) == s.key }) apart.put(s.key)
+            choices.put("apart", apart)
+        }
+        prefs.edit().putString("seriesChoices", choices.toString()).apply()
+        planSeries()
         show()
     }
 
@@ -561,8 +624,12 @@ class LibraryActivity : Activity(), Sync.Listener {
                 val collator = java.text.Collator.getInstance().apply { strength = java.text.Collator.SECONDARY }
                 when (getSharedPreferences("reader", Context.MODE_PRIVATE).getString("librarySort", "recent")) {
                     "title" -> found.sortedWith(compareBy(collator) { it.title })
-                    // Books without an author last; then by title.
-                    "author" -> found.sortedWith(compareBy<Entry> { it.authors.isEmpty() }.thenBy(collator) { it.authors }.thenBy(collator) { it.title })
+                    // Books without an author last; then by family name ("Pratchett, Terry" = "Terry Pratchett"), then title.
+                    "author" -> found.sortedWith(
+                        compareBy<Entry> { it.authors.isEmpty() }.thenBy(collator) { it.authorSort.ifEmpty { it.authors } }.thenBy(collator) { it.title },
+                    )
+                    // Each series together in number order, then the books without one by title.
+                    "series" -> found.sortedBy { seriesOrder[it.file.name] ?: Int.MAX_VALUE }
                     else -> found
                 }
             }
@@ -587,7 +654,11 @@ class LibraryActivity : Activity(), Sync.Listener {
             continueSection.addView(sectionHeading(R.string.continue_reading))
             continueSection.addView(continueCard(current), lp(top = dp(12)))
         }
-        continueSection.visibility = if (current != null) View.VISIBLE else View.GONE
+        val ask = suggestion.takeIf {
+            !searching && getSharedPreferences("reader", Context.MODE_PRIVATE).getString("librarySort", "recent") == "series"
+        }
+        if (ask != null) continueSection.addView(seriesCard(ask), lp(top = dp(if (current != null) 16 else 0)))
+        continueSection.visibility = if (current != null || ask != null) View.VISIBLE else View.GONE
         gridSection.visibility = if (list.isEmpty()) View.GONE else View.VISIBLE
         // Glass: the background takes the colour of the book being read.
         glass?.let { g ->
@@ -640,7 +711,7 @@ class LibraryActivity : Activity(), Sync.Listener {
             isFocusable = true
             minimumHeight = dp(48)
             background = pressable(null, look, dpf(12))
-            contentDescription = listOf(e.title, e.authors, meta(e)).filter { it.isNotEmpty() }.joinToString(", ")
+            contentDescription = listOf(e.title, seriesLabels[e.file.name] ?: "", e.authors, meta(e)).filter { it.isNotEmpty() }.joinToString(", ")
         }
         box.setOnClickListener { open(e) }
         box.setOnLongClickListener { askRemove(e); true }
@@ -658,12 +729,43 @@ class LibraryActivity : Activity(), Sync.Listener {
             ellipsize = TextUtils.TruncateAt.END
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, lp(top = dp(8)))
+        seriesLabels[e.file.name]?.let { s ->
+            box.addView(label(12f, look.secondary).apply {
+                text = s
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, lp(top = dp(2)))
+        }
         box.addView(label(12f, look.secondary).apply {
             text = meta(e)
             maxLines = 1
             importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, lp(top = dp(2)))
         return box
+    }
+
+    /** "These may be one series": never combined without asking; the answer is kept. */
+    private fun seriesCard(s: Suggestion): View {
+        val r = dpf(12)
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = rounded(look.surfaceRaised, r, look.separator, if (look.glass) dp(1) else 0)
+        }
+        card.addView(label(16f, look.text, weight = 600).apply {
+            text = getString(R.string.series_suggestion)
+            accessibilityHeading = true
+        })
+        card.addView(label(13f, look.secondary).apply {
+            text = s.names.joinToString(", ") { "“$it”" }
+        }, lp(top = dp(4)))
+        val buttons = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        buttons.addView(button(getString(R.string.series_combine, s.into), true) { answer(s, true) })
+        buttons.addView(button(getString(R.string.series_apart), false) { answer(s, false) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { marginStart = dp(8) })
+        card.addView(buttons, lp(w = ViewGroup.LayoutParams.WRAP_CONTENT, top = dp(12)))
+        return card
     }
 
     /** Cover, title, "author · chapter · 62%", a progress bar and Open. */

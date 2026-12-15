@@ -36,6 +36,8 @@ internal static partial class Native
     internal static partial IntPtr DictInstall(string dir, string paths);
     [LibraryImport(Lib, EntryPoint = "rc_dict_lookup", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial IntPtr DictLookup(string dir, string word);
+    [LibraryImport(Lib, EntryPoint = "rc_series_plan", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr SeriesPlan(string books, string choices);
     [LibraryImport(Lib, EntryPoint = "rc_dict_remove", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int DictRemove(string dir, string id);
     [LibraryImport(Lib, EntryPoint = "rc_pace_get")]
@@ -52,8 +54,20 @@ internal static partial class Native
 
 public sealed record TocEntry(string Title, string Href, int Depth);
 
-/// <summary>A book's library details (CoreBook.Shelf). Thumb: where to keep its cover picture.</summary>
-public sealed record ShelfInfo(string Title, IReadOnlyList<string> Authors, string Identifier, bool Cover, bool Ok, string Thumb);
+/// <summary>A book's library details (CoreBook.Shelf). Thumb: where to keep its cover picture.
+/// Series: the series the book says it belongs to ("" when none); AuthorSort: the first author, family name first.</summary>
+public sealed record ShelfInfo(string Title, IReadOnlyList<string> Authors, string Identifier, bool Cover, bool Ok, string Thumb,
+    string Series = "", double? SeriesIndex = null, string AuthorSort = "");
+
+/// <summary>The library in series order from the core (crate::series): book ids in order, a
+/// "Discworld · 3" line per book in a series, and at most one "these may be one series" suggestion.</summary>
+public sealed record SeriesPlan(IReadOnlyList<string> Order, IReadOnlyDictionary<string, string> Labels, SeriesSuggestion? Suggestion)
+{
+    public static readonly SeriesPlan Empty = new([], new Dictionary<string, string>(), null);
+}
+
+/// <summary>Spellings that look like one series; Into is the name to show them all as.</summary>
+public sealed record SeriesSuggestion(string Key, IReadOnlyList<string> Names, string Into);
 
 /// <summary>One open book. Dispose it to free the core's memory.</summary>
 public sealed class CoreBook : IDisposable
@@ -152,6 +166,52 @@ public sealed class CoreBook : IDisposable
 
     public static bool DictionaryRemove(string dir, string id) => Native.DictRemove(dir, id) == 1;
 
+    /// <summary>books: (id, title, series, number); choices: the person's earlier answers as
+    /// {"combine":{spelling:shown},"apart":[key]}. Never fails: an empty plan instead.</summary>
+    public static SeriesPlan Series(IEnumerable<(string Id, string Title, string Series, double? Index)> books, string choices)
+    {
+        var list = books.Select(b => new Dictionary<string, object?> { ["id"] = b.Id, ["title"] = b.Title, ["series"] = b.Series, ["index"] = b.Index });
+        var json = Take(Native.SeriesPlan(JsonSerializer.Serialize(list), choices.Length > 0 ? choices : "{}"));
+        if (json is null) return SeriesPlan.Empty;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var r = doc.RootElement;
+            var order = r.GetProperty("order").EnumerateArray().Select(x => x.GetString() ?? "").ToList();
+            var labels = r.GetProperty("labels").EnumerateObject().ToDictionary(p => p.Name, p => p.Value.GetString() ?? "");
+            SeriesSuggestion? suggestion = null;
+            if (r.TryGetProperty("suggestion", out var s) && s.ValueKind == JsonValueKind.Object)
+                suggestion = new(s.GetProperty("key").GetString() ?? "", s.GetProperty("names").EnumerateArray().Select(x => x.GetString() ?? "").ToList(), s.GetProperty("into").GetString() ?? "");
+            return new SeriesPlan(order, labels, suggestion);
+        }
+        catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException)
+        {
+            return SeriesPlan.Empty;
+        }
+    }
+
+    /// <summary>The person's answer to a suggestion, added to their earlier choices (JSON in, JSON out).</summary>
+    public static string AnswerSeries(string choices, SeriesSuggestion s, bool combine)
+    {
+        var combineMap = new Dictionary<string, string>();
+        var apart = new List<string>();
+        try
+        {
+            using var doc = JsonDocument.Parse(choices.Length > 0 ? choices : "{}");
+            if (doc.RootElement.TryGetProperty("combine", out var c) && c.ValueKind == JsonValueKind.Object)
+                foreach (var p in c.EnumerateObject()) if (p.Value.GetString() is { } v) combineMap[p.Name] = v;
+            if (doc.RootElement.TryGetProperty("apart", out var a) && a.ValueKind == JsonValueKind.Array)
+                foreach (var x in a.EnumerateArray()) if (x.GetString() is { } v) apart.Add(v);
+        }
+        catch (JsonException) { }
+        if (combine)
+        {
+            foreach (var n in s.Names) if (n != s.Into) combineMap[n] = s.Into;
+        }
+        else if (!apart.Contains(s.Key)) apart.Add(s.Key);
+        return JsonSerializer.Serialize(new Dictionary<string, object> { ["combine"] = combineMap, ["apart"] = apart });
+    }
+
     public static ShelfInfo Shelf(string cacheDir, string path)
     {
         var p = Native.ShelfInfo(cacheDir, path);
@@ -168,7 +228,9 @@ public sealed class CoreBook : IDisposable
                 ? a.EnumerateArray().Select(x => x.GetString() ?? "").Where(x => x.Length > 0).ToList()
                 : [];
             var title = Str("title");
-            return new ShelfInfo(title.Length > 0 ? title : Path.GetFileNameWithoutExtension(path), authors, Str("identifier"), Flag("cover"), Flag("ok"), Str("thumb"));
+            double? index = r.TryGetProperty("seriesIndex", out var i) && i.ValueKind == JsonValueKind.Number ? i.GetDouble() : null;
+            return new ShelfInfo(title.Length > 0 ? title : Path.GetFileNameWithoutExtension(path), authors, Str("identifier"), Flag("cover"), Flag("ok"), Str("thumb"),
+                Str("series"), index, Str("authorSort"));
         }
         catch (JsonException)
         {

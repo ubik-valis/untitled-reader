@@ -77,6 +77,13 @@ object Core {
     /** The library's details for a book file, kept in [cacheDir]: title, authors, identifier, cover, thumb. */
     external fun shelfInfo(cacheDir: String, path: String): String?
 
+    /**
+     * The library in series order (crate::series). [books]: `[{"id","title","series","index"}]`;
+     * [choices]: earlier answers `{"combine":{spelling:shown},"apart":[key]}`. Answers
+     * `{"order":[ids],"labels":{id:"Discworld · 3"},"suggestion":{"key","names","into"}|null}`.
+     */
+    external fun seriesPlan(books: String, choices: String): String?
+
     /** This device's reading speed for "time left" ("wpm|turns"), learnt from page turns. Kept in the app's preferences; never sent. */
     external fun paceGet(): String?
     external fun paceSet(pace: String)

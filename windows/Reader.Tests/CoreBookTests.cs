@@ -173,6 +173,30 @@ public class CoreBookTests
         Assert.Equal(((byte)0xff, (byte)0xfd, (byte)0xf8), ThemeStyle.Rgb("#fffdf89e"));
     }
     [Fact]
+    public void SeriesSpellingsAreSuggestedOnceAndAnswersAreKept()
+    {
+        var books = new (string, string, string, double?)[]
+        {
+            ("mort.epub", "Mort", "Discworld", 4), ("emma.epub", "Emma", "", null),
+            ("colour.epub", "The Colour of Magic", "Discworld", 1), ("guards.epub", "Guards! Guards!", "The Discworld Series", 8),
+        };
+        var plan = CoreBook.Series(books, "{}");
+        Assert.Equal(new[] { "colour.epub", "mort.epub", "guards.epub", "emma.epub" }, plan.Order);
+        Assert.Equal("Discworld \u00B7 4", plan.Labels["mort.epub"]);
+        Assert.NotNull(plan.Suggestion);
+        Assert.Equal("Discworld", plan.Suggestion!.Into);
+        // Combined: one name, no more question.
+        var combined = CoreBook.AnswerSeries("{}", plan.Suggestion, true);
+        var after = CoreBook.Series(books, combined);
+        Assert.Equal("Discworld \u00B7 8", after.Labels["guards.epub"]);
+        Assert.Null(after.Suggestion);
+        // Kept apart: not asked again; the names stay as the books say.
+        var apart = CoreBook.Series(books, CoreBook.AnswerSeries("not json", plan.Suggestion, false));
+        Assert.Null(apart.Suggestion);
+        Assert.Equal("The Discworld Series \u00B7 8", apart.Labels["guards.epub"]);
+    }
+
+    [Fact]
     public void WordsAreLookedUpInAnAddedDictionary()
     {
         var root = Path.Combine(Path.GetTempPath(), "ur-dict-" + Guid.NewGuid().ToString("N"));
