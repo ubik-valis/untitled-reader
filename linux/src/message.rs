@@ -198,9 +198,9 @@ mod tests {
         assert_eq!(Message::parse(r#"{"type":"panel","open":false}"#).unwrap().open, Some(false));
         let m = Message::parse("{\"type\":\"save\",\"name\":\"Book - Notes.csv\",\"mime\":\"text/csv\",\"text\":\"\u{feff}Book,Note\\r\\nA,\\\"b\\\"\\r\\n\"}").unwrap();
         assert_eq!((m.kind.as_str(), m.name.as_deref()), ("save", Some("Book - Notes.csv")));
+        assert_eq!(m.text.as_deref(), Some("\u{feff}Book,Note\r\nA,\"b\"\r\n"));
         let m = Message::parse(r#"{"type":"speak","text":"It was white.","value":"7","lang":"en-GB","rate":1.25}"#).unwrap();
         assert_eq!((m.text.as_deref(), m.value.as_deref(), m.lang.as_deref(), m.rate), (Some("It was white."), Some("7"), Some("en-GB"), Some(1.25)));
-        assert_eq!(m.text.as_deref(), Some("\u{feff}Book,Note\r\nA,\"b\"\r\n"));
         let m = Message::parse(r#"{"type":"annotations","op":"add","start":3,"end":9,"progression":0.1,"quote":"a \"b\"","note":""}"#).unwrap();
         assert_eq!(m.kind, "annotations");
     }
