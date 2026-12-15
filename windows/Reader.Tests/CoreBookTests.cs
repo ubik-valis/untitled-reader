@@ -114,7 +114,7 @@ public class CoreBookTests
             Assert.True(info.Ok);
             Assert.Equal(book.Title.Trim(), info.Title);
             Assert.EndsWith(".png", info.Thumb);
-            Assert.Single(Directory.GetFiles(Path.Combine(cache, "info")));
+            Assert.Single(Directory.GetFiles(Path.Combine(cache, "info-2")));
             Assert.Equal(info.Title, CoreBook.Shelf(cache, Sample).Title);
             var broken = Path.Combine(cache, "Not A Book.epub");
             File.WriteAllText(broken, "not a zip");

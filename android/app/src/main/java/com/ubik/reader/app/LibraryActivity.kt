@@ -755,7 +755,7 @@ class LibraryActivity : Activity(), Sync.Listener {
         }
         card.addView(label(16f, look.text, weight = 600).apply {
             text = getString(R.string.series_suggestion)
-            accessibilityHeading = true
+            isAccessibilityHeading = true
         })
         card.addView(label(13f, look.secondary).apply {
             text = s.names.joinToString(", ") { "“$it”" }
