@@ -65,6 +65,15 @@ object Core {
     /** The position key for a book: its own identifier, else its file name. */
     external fun syncBookKey(identifier: String, fileName: String): String?
 
+    /**
+     * Dictionaries the person adds (StarDict), kept in [dir]. [dictInstall] adds files or archives
+     * (one path a line) and answers what was added and what failed; [dictLookup] answers JSON for
+     * the page's `reader.lookupResults`. Nothing is sent anywhere.
+     */
+    external fun dictInstall(dir: String, paths: String): String?
+    external fun dictLookup(dir: String, word: String): String?
+    external fun dictRemove(dir: String, id: String): Boolean
+
     /** The library's details for a book file, kept in [cacheDir]: title, authors, identifier, cover, thumb. */
     external fun shelfInfo(cacheDir: String, path: String): String?
 

@@ -4,6 +4,7 @@
 |---|---|---|---|---|
 | zip | Reading EPUB archives (core) | https://crates.io/crates/zip | MIT | 2026-12-13 |
 | roxmltree | Reading XML (core) | https://crates.io/crates/roxmltree | MIT OR Apache-2.0 | 2026-12-13 |
+| flate2 | Unpacking compressed dictionaries (core) | https://crates.io/crates/flate2 | MIT OR Apache-2.0 | 2026-12-15 |
 | jni-sys | Android interface (core) | https://crates.io/crates/jni-sys | MIT OR Apache-2.0 | 2026-12-13 |
 | gtk4, webkit6 and other gtk-rs crates | Linux app | https://gtk-rs.org | MIT | 2026-12-13 |
 | GTK 4, WebKitGTK | Linux app, linked from the system, not shipped | https://gtk.org, https://webkitgtk.org | LGPL-2.1+ | 2026-12-13 |

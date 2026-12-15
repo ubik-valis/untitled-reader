@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text;
 using UntitledReader;
 using Xunit;
@@ -170,5 +171,43 @@ public class CoreBookTests
         Assert.Equal(((byte)0x9a, (byte)0x47, (byte)0x22, (byte)255), ThemeStyle.Rgba("#9a4722"));
         Assert.Equal(((byte)0xff, (byte)0xfd, (byte)0xf8, (byte)0x9e), ThemeStyle.Rgba("#fffdf89e"));
         Assert.Equal(((byte)0xff, (byte)0xfd, (byte)0xf8), ThemeStyle.Rgb("#fffdf89e"));
+    }
+    [Fact]
+    public void WordsAreLookedUpInAnAddedDictionary()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "ur-dict-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            Directory.CreateDirectory(root);
+            var dicts = Path.Combine(root, "Dictionaries");
+            // No dictionary yet: the page is told so.
+            Assert.Contains("\"dictionaries\":[]", CoreBook.DictionaryLookup(dicts, "lamp"));
+            // A two-word StarDict dictionary: .ifo, .idx (word, NUL, offset, size big-endian) and .dict.
+            var defs = new[] { ("harbour", "A sheltered port."), ("lamp", "A light.") };
+            var idx = new List<byte>();
+            var dict = new List<byte>();
+            foreach (var (w, d) in defs)
+            {
+                idx.AddRange(System.Text.Encoding.UTF8.GetBytes(w));
+                idx.Add(0);
+                var at = BitConverter.GetBytes(dict.Count); Array.Reverse(at); idx.AddRange(at);
+                var bytes = System.Text.Encoding.UTF8.GetBytes(d);
+                var len = BitConverter.GetBytes(bytes.Length); Array.Reverse(len); idx.AddRange(len);
+                dict.AddRange(bytes);
+            }
+            File.WriteAllText(Path.Combine(root, "tiny.ifo"), "StarDict's dict ifo file\nversion=2.4.2\nbookname=Tiny\nwordcount=2\nsametypesequence=m\n");
+            File.WriteAllBytes(Path.Combine(root, "tiny.idx"), idx.ToArray());
+            File.WriteAllBytes(Path.Combine(root, "tiny.dict"), dict.ToArray());
+            var report = CoreBook.DictionaryInstall(dicts, new[] { "tiny.ifo", "tiny.idx", "tiny.dict" }.Select(n => Path.Combine(root, n)));
+            Assert.Contains("\"added\":[\"Tiny\"]", report);
+            using var doc = JsonDocument.Parse(CoreBook.DictionaryLookup(dicts, "Lamps,")!);
+            var hit = doc.RootElement.GetProperty("results")[0];
+            Assert.Equal("lamp", hit.GetProperty("word").GetString());
+            Assert.Equal("A light.", hit.GetProperty("text").GetString());
+            Assert.True(CoreBook.DictionaryRemove(dicts, "tiny"));
+            Assert.False(CoreBook.DictionaryRemove(dicts, "..\\tiny"));
+            Assert.Contains("\"dictionaries\":[]", CoreBook.DictionaryLookup(dicts, "lamp"));
+        }
+        finally { try { Directory.Delete(root, true); } catch (IOException) { } }
     }
 }

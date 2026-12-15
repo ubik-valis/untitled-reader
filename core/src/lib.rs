@@ -10,6 +10,7 @@
 pub mod annotations;
 mod archive;
 mod epub;
+pub mod dict;
 pub mod ffi;
 pub mod ffi_sync;
 #[cfg(feature = "jni")]

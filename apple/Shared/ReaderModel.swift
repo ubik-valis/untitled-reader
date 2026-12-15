@@ -96,6 +96,24 @@ final class ReaderModel {
     /// A file the notes panel asked to save; ReaderView shows the save dialog while it is set.
     var exportFile: ExportFile?
 
+    /// Shows the system dictionary for the words (Look Up in the page's selection bar). The
+    /// system offers to download dictionaries if none is installed.
+    func lookUp(_ words: String) {
+        #if os(macOS)
+        let view = webView
+        view.showDefinition(for: NSAttributedString(string: words), at: NSPoint(x: view.bounds.midX - 40, y: view.bounds.midY))
+        #else
+        guard var top = webView.window?.rootViewController else { return }
+        while let next = top.presentedViewController { top = next }
+        let reference = UIReferenceLibraryViewController(term: words)
+        if let pop = reference.popoverPresentationController {
+            pop.sourceView = webView
+            pop.sourceRect = CGRect(x: webView.bounds.midX, y: webView.bounds.midY, width: 1, height: 1)
+        }
+        top.present(reference, animated: true)
+        #endif
+    }
+
     func showTextSettings() {
         showsControls = false
         webView.evaluateJavaScript("reader.typography()")
@@ -203,6 +221,10 @@ final class ReaderModel {
             if let v = m.value { settings.setTypography(v) }
         case "goto":
             if let s = m.spine { load(spine: s, fragment: "rp=\(m.progression ?? 0)") }
+        case "lookup":
+            if let words = m.text?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty, words.count <= 64 {
+                lookUp(words)
+            }
         case "save":
             // Notes and highlights as Markdown, CSV or JSON: the person picks where (ReaderView).
             if let text = m.text, let name = m.name, !name.isEmpty {

@@ -20,6 +20,8 @@ jni = ["dep:jni-sys"]
 [dependencies]
 # Permissive licences only (see COMPLIANCE.md); checked by scripts/licences.sh.
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+# Already used by zip; read directly for compressed dictionaries (.dict.dz, .tar.gz).
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
 roxmltree = "0.21.2"
 jni-sys = { version = "0.3.1", optional = true }
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }

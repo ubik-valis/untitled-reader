@@ -9,7 +9,7 @@
 
 use crate::epub::Book;
 use crate::settings::Settings;
-use jni_sys::{jbyteArray, jclass, jdouble, jint, jlong, jobjectArray, jsize, jstring, JNIEnv};
+use jni_sys::{jboolean, jbyteArray, jclass, jdouble, jint, jlong, jobjectArray, jsize, jstring, JNIEnv};
 use std::cell::RefCell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr;
@@ -302,6 +302,34 @@ pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_shelfInfo(env: *mut
     guard(ptr::null_mut(), || match (unsafe { get_string(env, cache_dir) }, unsafe { get_string(env, path) }) {
         (Some(c), Some(p)) => unsafe { new_string(env, &crate::shelf::info_json(std::path::Path::new(&c), std::path::Path::new(&p))) },
         _ => ptr::null_mut(),
+    })
+}
+
+/// Dictionaries the person adds (crate::dict): add files (one path a line), look up, remove.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_dictInstall(env: *mut JNIEnv, _: jclass, dir: jstring, paths: jstring) -> jstring {
+    guard(ptr::null_mut(), || match (unsafe { get_string(env, dir) }, unsafe { get_string(env, paths) }) {
+        (Some(d), Some(p)) => {
+            let paths: Vec<std::path::PathBuf> = p.lines().filter(|l| !l.trim().is_empty()).map(std::path::PathBuf::from).collect();
+            unsafe { new_string(env, &crate::dict::install(std::path::Path::new(&d), &paths).json()) }
+        }
+        _ => ptr::null_mut(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_dictLookup(env: *mut JNIEnv, _: jclass, dir: jstring, word: jstring) -> jstring {
+    guard(ptr::null_mut(), || match (unsafe { get_string(env, dir) }, unsafe { get_string(env, word) }) {
+        (Some(d), Some(w)) => unsafe { new_string(env, &crate::dict::lookup_json(std::path::Path::new(&d), &w)) },
+        _ => ptr::null_mut(),
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn Java_com_ubik_reader_core_Core_dictRemove(env: *mut JNIEnv, _: jclass, dir: jstring, id: jstring) -> jboolean {
+    guard(0, || match (unsafe { get_string(env, dir) }, unsafe { get_string(env, id) }) {
+        (Some(d), Some(i)) => crate::dict::remove(std::path::Path::new(&d), &i) as jboolean,
+        _ => 0,
     })
 }
 

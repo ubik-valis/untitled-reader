@@ -224,6 +224,48 @@ pub unsafe extern "C" fn rc_shelf_info(cache_dir: *const c_char, path: *const c_
     })
 }
 
+/// Dictionaries the person adds (crate::dict), kept in `dir`: adds the StarDict files or
+/// archives in `paths` (one path a line). Answers `{"added":[names],"failed":[{"file","reason"}]}`.
+/// Free with `rc_string_free`.
+///
+/// # Safety
+/// Both are null or valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_dict_install(dir: *const c_char, paths: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || match (unsafe { str_in(dir) }, unsafe { str_in(paths) }) {
+        (Some(d), Some(p)) => {
+            let paths: Vec<std::path::PathBuf> = p.lines().filter(|l| !l.trim().is_empty()).map(std::path::PathBuf::from).collect();
+            string_out(crate::dict::install(std::path::Path::new(d), &paths).json())
+        }
+        _ => ptr::null_mut(),
+    })
+}
+
+/// Looks `word` up in the dictionaries in `dir`: JSON for the page's `reader.lookupResults`.
+/// Free with `rc_string_free`.
+///
+/// # Safety
+/// Both are null or valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_dict_lookup(dir: *const c_char, word: *const c_char) -> *mut c_char {
+    guard(ptr::null_mut(), || match (unsafe { str_in(dir) }, unsafe { str_in(word) }) {
+        (Some(d), Some(w)) => string_out(crate::dict::lookup_json(std::path::Path::new(d), w)),
+        _ => ptr::null_mut(),
+    })
+}
+
+/// Removes the dictionary `id` from `dir`. 1 when it was removed.
+///
+/// # Safety
+/// Both are null or valid NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rc_dict_remove(dir: *const c_char, id: *const c_char) -> i32 {
+    guard(0, || match (unsafe { str_in(dir) }, unsafe { str_in(id) }) {
+        (Some(d), Some(i)) => crate::dict::remove(std::path::Path::new(d), i) as i32,
+        _ => 0,
+    })
+}
+
 /// This device's reading speed (crate::pace), for the app to keep: free with `rc_string_free`.
 #[unsafe(no_mangle)]
 pub extern "C" fn rc_pace_get() -> *mut c_char {

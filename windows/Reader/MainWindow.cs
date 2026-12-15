@@ -680,6 +680,8 @@ public sealed class MainWindow : Window
     /// <summary>The core keeps book details and the app small cover pictures between launches,
     /// so a big library shows without opening every book again.</summary>
     private static string ShelfCache => Path.Combine(Folder, "Cache", "Shelf");
+    /// <summary>Dictionaries the person added (Windows has no system dictionary to look words up in).</summary>
+    private static string DictionaryFolder => Path.Combine(Folder, "Dictionaries");
 
     private static Meta ReadMeta(string path)
     {
@@ -1342,6 +1344,30 @@ public sealed class MainWindow : Window
         catch (Exception) { }
     }
 
+    /// <summary>Looks words up in the added dictionaries off the UI thread and shows the answer in the page
+    /// (with what adding dictionaries did, after Add Dictionary).</summary>
+    private async void LookUp(string word, string? report)
+    {
+        string? json;
+        try { json = await Task.Run(() => CoreBook.DictionaryLookup(DictionaryFolder, word)); } catch (Exception) { return; }
+        if (json is null || !webReady) return;
+        try { await web.CoreWebView2.ExecuteScriptAsync("reader.lookupResults(" + json + (report is null ? "" : "," + report) + ")"); }
+        catch (Exception) { }
+    }
+
+    private async Task AddDictionaryAsync(string word)
+    {
+        var picker = new FileOpenPicker();
+        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+        foreach (var k in new[] { ".zip", ".gz", ".tgz", ".tar", ".ifo", ".idx", ".dict", ".dz", ".syn" }) picker.FileTypeFilter.Add(k);
+        var picked = await picker.PickMultipleFilesAsync();
+        if (picked.Count == 0) return;
+        var paths = picked.Select(f => f.Path).Where(p => !string.IsNullOrEmpty(p)).ToList();
+        string? report;
+        try { report = await Task.Run(() => CoreBook.DictionaryInstall(DictionaryFolder, paths)); } catch (Exception) { report = null; }
+        LookUp(word, report);
+    }
+
     /// <summary>Messages from the page script; see reader-js/reader.js.</summary>
     private async void Handle(string json)
     {
@@ -1408,6 +1434,19 @@ public sealed class MainWindow : Window
                 break;
             case "search":
                 if (m.query is { Length: > 0 and <= 200 } q) Search(q);
+                break;
+            case "lookup":
+                if (m.text is { Length: > 0 and <= 200 } word) LookUp(word, null);
+                break;
+            case "addDictionary":
+                _ = AddDictionaryAsync(m.text ?? "");
+                break;
+            case "removeDictionary":
+                if (m.value is { Length: > 0 } dictId)
+                {
+                    var again = m.text ?? "";
+                    _ = Task.Run(() => CoreBook.DictionaryRemove(DictionaryFolder, dictId)).ContinueWith(_ => DispatcherQueue.TryEnqueue(() => LookUp(again, null)));
+                }
                 break;
             case "settings":
                 if (m.value is { } v) SetTypography(v);

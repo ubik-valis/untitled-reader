@@ -179,6 +179,8 @@
     sel.addRange(range);
     document.dispatchEvent(new Event('selectionchange'));
     ok(await until(function () { return visible(document.querySelector('.r-bar')); }), 'the colour bar appears over a selection');
+    var lookUp = Array.prototype.slice.call(document.querySelectorAll('.r-bar button')).filter(function (x) { return x.textContent === 'Look Up'; })[0];
+    ok(!!lookUp, 'a short selection can be looked up');
     var yellow = document.querySelector('.r-bar [aria-label="Yellow highlight"]') || document.querySelector('.r-bar .r-swatch');
     ok(!!yellow, 'the yellow swatch is there');
     if (yellow) yellow.click();
@@ -187,6 +189,46 @@
     ok(mark && mark.textContent === 'harbour lamp', 'the highlight covers the selected words', mark && mark.textContent);
     var synced = await (await fetch('/__test/sync')).text();
     ok(/^yellow\|harbour lamp\|$/m.test(synced), 'a second device receives the highlight through sync', synced);
+
+    // Dictionary: Look Up on a highlight asks the app; the answer is shown as text only.
+    msgs.length = 0;
+    document.querySelector('mark[data-ann]').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+    var lu = await until(function () { return Array.prototype.slice.call(document.querySelectorAll('.r-bar button')).some(function (x) { return x.textContent === 'Look Up' && visible(x); }); }, 1500);
+    if (lu) {
+      Array.prototype.slice.call(document.querySelectorAll('.r-bar button')).filter(function (x) { return x.textContent === 'Look Up'; })[0].click();
+      ok(last('lookup') && last('lookup').text === 'harbour lamp', 'Look Up asks the app for the selected words', JSON.stringify(last('lookup')));
+    } else {
+      ok(false, 'tapping a highlight offers Look Up');
+    }
+    window.reader.lookupResults({ word: 'harbour', results: [], dictionaries: [] });
+    var dp = document.querySelector('.r-panel-lookup');
+    ok(dp && /No dictionary yet/.test(dp.textContent), 'without a dictionary the panel says how to add one');
+    msgs.length = 0;
+    var addB = dp && Array.prototype.slice.call(dp.querySelectorAll('button')).filter(function (x) { return /Add Dictionary/.test(x.textContent); })[0];
+    if (addB) addB.click();
+    ok(last('addDictionary') && last('addDictionary').text === 'harbour', 'Add Dictionary asks the app for files', JSON.stringify(last('addDictionary')));
+    window.reader.lookupResults({ word: 'harbour', results: [], dictionaries: [] }, null, { elsewhere: true });
+    msgs.length = 0;
+    var away = Array.prototype.slice.call(document.querySelectorAll('.r-panel-lookup button')).filter(function (x) { return /Another App/.test(x.textContent); })[0];
+    if (away) away.click();
+    ok(last('lookupElsewhere') && last('lookupElsewhere').text === 'harbour' && !document.querySelector('.r-panel-lookup'), 'another app can be asked instead, where the app offers one');
+    window.reader.lookupResults(
+      { word: 'harbour', results: [{ dictionary: 'Tiny', word: 'harbour', text: 'A port.\n<img src=x onerror="window.__evil3=1">' }],
+        dictionaries: [{ id: 'tiny', name: 'Tiny', words: 3 }] },
+      { added: ['Tiny'], failed: [{ file: 'notes.txt', reason: 'Not a dictionary.' }] });
+    dp = document.querySelector('.r-panel-lookup');
+    ok(dp && /A port\./.test(dp.textContent) && !dp.querySelector('img'), 'entries are shown as text, never as markup');
+    ok(dp && /Added: Tiny\./.test(dp.textContent) && /notes\.txt: Not a dictionary\./.test(dp.textContent), 'adding says what was added and what failed');
+    msgs.length = 0;
+    var rm = dp && Array.prototype.slice.call(dp.querySelectorAll('button')).filter(function (x) { return x.textContent === 'Remove'; })[0];
+    if (rm) rm.click();
+    ok(!last('removeDictionary'), 'Remove asks once more first');
+    if (rm) rm.click();
+    ok(last('removeDictionary') && last('removeDictionary').value === 'tiny', 'then the app removes it', JSON.stringify(last('removeDictionary')));
+    await wait(50);
+    ok(window.__evil3 === undefined, 'nothing in an entry runs');
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    ok(!document.querySelector('.r-panel-lookup'), 'Escape closes the dictionary');
 
     // Notes list.
     window.reader.notebook();

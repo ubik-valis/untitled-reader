@@ -926,6 +926,18 @@
     bar.appendChild(button(a && a.note ? 'Edit note' : 'Note', 'r-btn', function () {
       if (a) { hideBar(); openNote(a.id); } else add(lastColor, true);
     }));
+    // Look Up for a word or a few: the app shows the system dictionary, or answers with
+    // reader.lookupResults from the dictionaries the person added.
+    var s = a ? null : (selection() || lastSel);
+    var words = a ? a.quote : (s ? bodyText().slice(s.start, s.end) : '');
+    words = (words || '').replace(/\s+/g, ' ').trim();
+    if (words && words.length <= 64 && words.split(' ').length <= 4) {
+      bar.appendChild(button('Look Up', 'r-btn', function () {
+        hideBar();
+        lookingUp = words;
+        post({ type: 'lookup', text: words });
+      }, 'Look up \u201c' + words + '\u201d in a dictionary'));
+    }
     if (a) {
       bar.appendChild(button('Delete', 'r-btn', function () {
         hideBar();
@@ -1436,6 +1448,97 @@
     onSelection();
   }, true);
 
+  // ---- Dictionary: answers from the dictionaries the person added (not on Apple, which
+  // shows its own) ----
+
+  var lookingUp = '';
+
+  // `options.elsewhere`: the app can hand the words to another app (Android's dictionary apps).
+  function lookupResults(answer, report, options) {
+    if (!answer) return;
+    var word = answer.word || lookingUp;
+    var dicts = answer.dictionaries || [];
+    var results = answer.results || [];
+    var p = panel && panel.className.indexOf('r-panel-lookup') >= 0 ? panel : openPanel('lookup', 'Dictionary');
+    p.textContent = '';
+    var head = el('div', 'r-head');
+    head.appendChild(el('h2', 'r-title', word || 'Dictionary'));
+    head.appendChild(button('Close', 'r-btn r-primary', closePanel));
+    p.appendChild(head);
+    if (report) {
+      var note = el('div', 'r-lookup-report');
+      note.setAttribute('role', 'status');
+      if (report.added && report.added.length) note.appendChild(el('p', '', 'Added: ' + report.added.join(', ') + '.'));
+      (report.failed || []).forEach(function (f) {
+        note.appendChild(el('p', 'r-lookup-failed', f.file + ': ' + f.reason));
+      });
+      if (note.childNodes.length) p.appendChild(note);
+    }
+    var addButton = function (label) {
+      return button(label, 'r-btn', function () { post({ type: 'addDictionary', text: word }); },
+        'Add a StarDict dictionary from a file');
+    };
+    if (!dicts.length) {
+      p.appendChild(el('p', 'r-empty', 'No dictionary yet. This device has no built-in dictionary, so add one you have: a StarDict dictionary (a .zip or .tar.gz, or its .ifo, .idx and .dict files).'));
+      var row = el('div', 'r-row r-save-row');
+      row.appendChild(addButton('Add Dictionary\u2026'));
+      p.appendChild(row);
+    } else if (!results.length) {
+      p.appendChild(el('p', 'r-empty', word ? 'No entry for \u201c' + word + '\u201d in your dictionaries.' : 'Select a word to look it up.'));
+    }
+    if (options && options.elsewhere && word && !results.length) {
+      var other = el('div', 'r-row r-save-row');
+      other.appendChild(button('Look Up in Another App\u2026', 'r-btn', function () {
+        closePanel();
+        post({ type: 'lookupElsewhere', text: word });
+      }, 'Look up \u201c' + word + '\u201d in another app'));
+      p.appendChild(other);
+    }
+    var last = null;
+    results.forEach(function (r) {
+      if (r.dictionary !== last) {
+        last = r.dictionary;
+        p.appendChild(el('h3', 'r-chapter', r.dictionary));
+      }
+      var item = el('div', 'r-def');
+      item.appendChild(el('p', 'r-def-word', r.word));
+      // Text only: entries come from files the person added and are never run as markup.
+      item.appendChild(el('p', 'r-def-text', r.text));
+      p.appendChild(item);
+    });
+    if (dicts.length) {
+      var d = el('details', 'r-gone');
+      d.appendChild(el('summary', '', 'Dictionaries (' + dicts.length + ')'));
+      var list = el('ul', 'r-list');
+      dicts.forEach(function (x) {
+        var li = el('li', 'r-item');
+        li.appendChild(el('p', 'r-def-word', x.name));
+        if (x.words) li.appendChild(el('p', 'r-meta', x.words.toLocaleString() + ' words'));
+        var row = el('div', 'r-row');
+        var armed = false;
+        var remove = button('Remove', 'r-btn', function () {
+          if (!armed) {
+            armed = true;
+            remove.textContent = 'Remove \u201c' + x.name + '\u201d?';
+            return;
+          }
+          post({ type: 'removeDictionary', value: x.id, text: word });
+        }, 'Remove the dictionary ' + x.name + ' from this device');
+        row.appendChild(remove);
+        li.appendChild(row);
+        list.appendChild(li);
+      });
+      d.appendChild(list);
+      var addRow = el('div', 'r-row r-save-row');
+      addRow.appendChild(addButton('Add Dictionary\u2026'));
+      d.appendChild(addRow);
+      if (report) d.open = true;
+      p.appendChild(d);
+    }
+    var first = p.querySelector('button');
+    if (first) first.focus();
+  }
+
   window.reader = {
     next: next,
     prev: prev,
@@ -1445,6 +1548,7 @@
     goTo: function (p) { show(findHold && Date.now() < findHold ? findPage : Math.floor(p * pages + 1e-6)); },
     search: search,
     searchResults: searchResults,
+    lookupResults: lookupResults,
     typography: typography,
     textSize: textSize,
     annotations: annotations,

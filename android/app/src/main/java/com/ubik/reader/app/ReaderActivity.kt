@@ -11,6 +11,7 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -30,6 +31,7 @@ import android.widget.TextView
 import com.ubik.reader.core.Core
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
+import java.io.File
 
 /**
  * The reading screen: the system WebView shows one chapter at a time; every request for
@@ -177,6 +179,69 @@ class ReaderActivity : Activity(), Sync.Listener {
         sleepAgain.run()
     }
 
+    // ---- Dictionaries the person adds (Android has no system dictionary for apps) ----
+
+    private val dictionaryFolder by lazy { File(filesDir, "dictionaries") }
+    private val dictWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var dictionaryWord = ""
+
+    /** Apps that take a word to look up (dictionary and translation apps). */
+    private fun lookupApps(): Boolean =
+        packageManager.queryIntentActivities(Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain"), 0).isNotEmpty()
+
+    /** Looks [word] up in the added dictionaries and shows the answer in the page. */
+    private fun lookUp(word: String, report: String?) {
+        dictWorker.execute {
+            val answer = Core.dictLookup(dictionaryFolder.path, word) ?: return@execute
+            val elsewhere = lookupApps()
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                // Both are JSON, so also JavaScript expressions.
+                web.evaluateJavascript("reader.lookupResults($answer, ${report ?: "null"}, {elsewhere: $elsewhere})", null)
+            }
+        }
+    }
+
+    /** Hands [word] to an installed dictionary app, if there is one; the person picks which. */
+    private fun lookUpElsewhere(word: String) {
+        val send = Intent(Intent.ACTION_PROCESS_TEXT).setType("text/plain")
+            .putExtra(Intent.EXTRA_PROCESS_TEXT, word).putExtra(Intent.EXTRA_PROCESS_TEXT_READONLY, true)
+        runCatching { startActivity(Intent.createChooser(send, getString(R.string.look_up_with))) }
+    }
+
+    private fun addDictionary(word: String) {
+        dictionaryWord = word
+        @Suppress("DEPRECATION")
+        startActivityForResult(
+            Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true),
+            ADD_DICTIONARY,
+        )
+    }
+
+    /** Copies the picked files in (they keep their names, which say which part of a dictionary each is) and adds them. */
+    private fun installDictionaries(uris: List<Uri>) {
+        val word = dictionaryWord
+        dictWorker.execute {
+            val incoming = File(cacheDir, "dictionary-import-${System.nanoTime()}")
+            incoming.mkdirs()
+            val paths = uris.mapIndexedNotNull { i, uri ->
+                runCatching {
+                    val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    } ?: "file$i"
+                    val safe = name.replace(Regex("[^\\p{L}\\p{N} ._-]"), "_").ifBlank { "file$i" }
+                    val target = File(incoming, safe)
+                    contentResolver.openInputStream(uri)?.use { input -> target.outputStream().use { input.copyTo(it) } } ?: return@runCatching null
+                    target.path
+                }.getOrNull()
+            }
+            val report = Core.dictInstall(dictionaryFolder.path, paths.joinToString("\n"))
+            incoming.deleteRecursively()
+            runOnUiThread { if (!isDestroyed) lookUp(word, report) }
+        }
+    }
+
     /** The export waiting for the file picker's answer. */
     private var pendingExport: String? = null
 
@@ -184,6 +249,12 @@ class ReaderActivity : Activity(), Sync.Listener {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         @Suppress("DEPRECATION")
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == ADD_DICTIONARY) {
+            if (resultCode != RESULT_OK || data == null) return
+            val uris = data.clipData?.let { c -> (0 until c.itemCount).map { c.getItemAt(it).uri } } ?: listOfNotNull(data.data)
+            if (uris.isNotEmpty()) installDictionaries(uris)
+            return
+        }
         if (requestCode != SAVE_EXPORT) return
         val text = pendingExport ?: return
         pendingExport = null
@@ -197,6 +268,7 @@ class ReaderActivity : Activity(), Sync.Listener {
 
     override fun onDestroy() {
         Sync.removeListener(this)
+        dictWorker.shutdown()
         if (::web.isInitialized) web.destroy()
         // After any annotation call still queued for the book.
         if (::book.isInitialized) Sync.closeLater(book)
@@ -458,6 +530,16 @@ class ReaderActivity : Activity(), Sync.Listener {
                     if (answer != null && !isDestroyed) web.evaluateJavascript("reader.searchResults($answer)", null)
                 }
             }
+            "lookup" -> m.optString("text").takeIf { it.isNotBlank() && it.length <= 200 }?.let { lookUp(it, null) }
+            "lookupElsewhere" -> m.optString("text").takeIf { it.isNotBlank() && it.length <= 200 }?.let { lookUpElsewhere(it) }
+            "addDictionary" -> addDictionary(m.optString("text"))
+            "removeDictionary" -> m.optString("value").takeIf { it.isNotEmpty() }?.let { id ->
+                val word = m.optString("text")
+                dictWorker.execute {
+                    Core.dictRemove(dictionaryFolder.path, id)
+                    runOnUiThread { lookUp(word, null) }
+                }
+            }
             "goto" -> if (m.has("spine")) load(m.optInt("spine"), "rp=${m.optDouble("progression", 0.0).takeIf { it.isFinite() } ?: 0.0}")
             // Notes and highlights as Markdown, CSV or JSON: the person picks where (system file picker).
             "save" -> {
@@ -517,5 +599,6 @@ class ReaderActivity : Activity(), Sync.Listener {
         const val EXTRA_PATH = "path"
         private const val TAG = "Reader"
         private const val SAVE_EXPORT = 41
+        private const val ADD_DICTIONARY = 42
     }
 }

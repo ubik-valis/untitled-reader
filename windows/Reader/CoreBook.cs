@@ -32,6 +32,12 @@ internal static partial class Native
     internal static partial IntPtr StatusJson(IntPtr book, uint spineIndex, long page, long pages, double progression);
     [LibraryImport(Lib, EntryPoint = "rc_shelf_info", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial IntPtr ShelfInfo(string cacheDir, string path);
+    [LibraryImport(Lib, EntryPoint = "rc_dict_install", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr DictInstall(string dir, string paths);
+    [LibraryImport(Lib, EntryPoint = "rc_dict_lookup", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial IntPtr DictLookup(string dir, string word);
+    [LibraryImport(Lib, EntryPoint = "rc_dict_remove", StringMarshalling = StringMarshalling.Utf8)]
+    internal static partial int DictRemove(string dir, string id);
     [LibraryImport(Lib, EntryPoint = "rc_pace_get")]
     internal static partial IntPtr PaceGet();
     [LibraryImport(Lib, EntryPoint = "rc_pace_set", StringMarshalling = StringMarshalling.Utf8)]
@@ -131,6 +137,21 @@ public sealed class CoreBook : IDisposable
     /// <summary>The library's details for a book file, kept in <paramref name="cacheDir"/> so later
     /// launches don't open the book (core shelf.rs). Never throws: an unreadable book has its file
     /// name as title and Ok false.</summary>
+    private static string? Take(IntPtr p)
+    {
+        if (p == IntPtr.Zero) return null;
+        try { return Marshal.PtrToStringUTF8(p); }
+        finally { Native.StringFree(p); }
+    }
+
+    /// <summary>Dictionaries the person adds (StarDict, kept in dir): JSON for the page's reader.lookupResults.</summary>
+    public static string? DictionaryLookup(string dir, string word) => Take(Native.DictLookup(dir, word));
+
+    /// <summary>Adds StarDict files or archives to dir: {"added":[names],"failed":[{"file","reason"}]}.</summary>
+    public static string? DictionaryInstall(string dir, IEnumerable<string> paths) => Take(Native.DictInstall(dir, string.Join("\n", paths)));
+
+    public static bool DictionaryRemove(string dir, string id) => Native.DictRemove(dir, id) == 1;
+
     public static ShelfInfo Shelf(string cacheDir, string path)
     {
         var p = Native.ShelfInfo(cacheDir, path);

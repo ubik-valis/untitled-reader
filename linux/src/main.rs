@@ -808,6 +808,19 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
                 search(shared, q);
             }
         }
+        "lookup" => {
+            if let Some(word) = m.text.filter(|w| !w.is_empty() && w.chars().count() <= 200) {
+                look_up(shared, word, None);
+            }
+        }
+        "addDictionary" => add_dictionary(shared, m.text.unwrap_or_default()),
+        "removeDictionary" => {
+            if let Some(id) = m.value.filter(|v| !v.is_empty()) {
+                let dir = dictionary_folder();
+                let _ = reader_core::dict::remove(&dir, &id);
+                look_up(shared, m.text.unwrap_or_default(), None);
+            }
+        }
         "goto" => {
             let count = shared.1.borrow().book.as_ref().map_or(0, |b| b.meta.spine.len());
             if let Some(spine) = m.spine.and_then(|s| usize::try_from(s).ok()).filter(|&s| s < count) {
@@ -1636,5 +1649,54 @@ fn save_export(shared: &Shared, name: &str, text: String) {
         if let Err(e) = std::fs::write(&path, text.as_bytes()) {
             gtk::AlertDialog::builder().message("The file couldn't be saved").detail(e.to_string()).build().show(Some(&window));
         }
+    });
+}
+
+// --- Dictionaries the person adds (Linux has no system dictionary); see core/src/dict.rs ---
+
+/// `~/.local/share/untitled-reader/dictionaries`.
+fn dictionary_folder() -> PathBuf {
+    State::folder().join("dictionaries")
+}
+
+/// Looks words up on a worker thread and shows the answer in the page, with what adding
+/// dictionaries did after Add Dictionary.
+fn look_up(shared: &Shared, word: String, report: Option<String>) {
+    let s = shared.clone();
+    glib::spawn_future_local(async move {
+        let Ok(json) = gio::spawn_blocking(move || reader_core::dict::lookup_json(&dictionary_folder(), &word)).await else { return };
+        // Both are JSON, so also JavaScript expressions.
+        match report {
+            Some(r) => run_js(&s, &format!("reader.lookupResults({json},{r})")),
+            None => run_js(&s, &format!("reader.lookupResults({json})")),
+        }
+    });
+}
+
+/// Asks for StarDict files or archives and adds them.
+fn add_dictionary(shared: &Shared, word: String) {
+    let filter = gtk::FileFilter::new();
+    filter.set_name(Some("StarDict dictionaries"));
+    for p in ["*.zip", "*.tar.gz", "*.tgz", "*.tar", "*.ifo", "*.idx", "*.idx.gz", "*.dict", "*.dict.dz", "*.syn"] {
+        filter.add_pattern(p);
+    }
+    let filters = gio::ListStore::new::<gtk::FileFilter>();
+    filters.append(&filter);
+    let dialog = gtk::FileDialog::builder().title("Add Dictionary").filters(&filters).modal(true).build();
+    let s = shared.clone();
+    dialog.open_multiple(Some(&shared.0.window), gio::Cancellable::NONE, move |result| {
+        let Ok(files) = result else { return };
+        let paths: Vec<PathBuf> = (0..files.n_items())
+            .filter_map(|i| files.item(i).and_downcast::<gio::File>())
+            .filter_map(|f| f.path())
+            .collect();
+        if paths.is_empty() {
+            return;
+        }
+        let s2 = s.clone();
+        glib::spawn_future_local(async move {
+            let Ok(report) = gio::spawn_blocking(move || reader_core::dict::install(&dictionary_folder(), &paths).json()).await else { return };
+            look_up(&s2, word, Some(report));
+        });
     });
 }

@@ -59,6 +59,13 @@ bool rc_update_enabled(void);
    {"title","authors":[...],"identifier","language","cover":bool,"ok":bool,"thumb":"<where to keep
    its cover picture>"}. Free with rc_string_free. */
 char *rc_shelf_info(const char *cache_dir, const char *path);
+/* Dictionaries the person adds (StarDict), kept in dir. rc_dict_install adds the files or
+   archives in paths (one path a line): {"added":[names],"failed":[{"file","reason"}]}.
+   rc_dict_lookup: JSON for the page's reader.lookupResults. Free both with rc_string_free.
+   rc_dict_remove: 1 when the dictionary was removed. */
+char *rc_dict_install(const char *dir, const char *paths);
+char *rc_dict_lookup(const char *dir, const char *word);
+int rc_dict_remove(const char *dir, const char *id);
 /* Time left: this device's reading speed ("wpm|turns"), learnt from page turns while the
    status line is asked for. Keep it between launches: rc_pace_get (free with rc_string_free)
    when the reader closes, rc_pace_set at launch. Never sent anywhere. */
