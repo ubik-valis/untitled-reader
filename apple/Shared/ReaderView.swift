@@ -6,6 +6,7 @@ struct ReaderView: View {
     @State private var showsContents = false
     @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     /// The app's look: the bars use its colours (design/STYLE.md, "Reading screen").
     @Environment(\.look) private var look
 
@@ -32,7 +33,16 @@ struct ReaderView: View {
     var body: some View {
         BookWebView(model: model)
             .background(background)
-            .onDisappear { model.stopKeepingAwake() }
+            .onDisappear {
+                model.stopKeepingAwake()
+                model.stopReadingAloud()
+            }
+            #if os(iOS)
+            // Reading aloud is for while the book is on screen (no background audio).
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background { model.stopReadingAloud() }
+            }
+            #endif
             .fileExporter(isPresented: Binding(get: { model.exportFile != nil }, set: { if !$0 { model.exportFile = nil } }),
                           document: model.exportFile, contentType: model.exportFile?.contentType ?? .plainText,
                           defaultFilename: model.exportFile?.baseName) { _ in model.exportFile = nil }
@@ -99,6 +109,7 @@ struct ReaderView: View {
                 .foregroundStyle(look.textColor)
             Spacer()
             Button("Search in Book", systemImage: "magnifyingglass") { model.showSearch() }
+            Button("Read Aloud", systemImage: "speaker.wave.2") { model.readAloud() }
             Button("Bookmark Page", systemImage: "bookmark") { model.toggleBookmark() }
             Button("Notes and Highlights", systemImage: "note.text") { model.showNotes() }
             Button("Contents", systemImage: "list.bullet") { showsContents = true }

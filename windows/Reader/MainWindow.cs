@@ -1007,6 +1007,12 @@ public sealed class MainWindow : Window
         var searchButton = BarButton(new FontIcon { Glyph = "\uE721", FontSize = 16 }, "Search in book (Ctrl+F)", ShowSearch);
         searchButton.KeyboardAccelerators.Add(new Microsoft.UI.Xaml.Input.KeyboardAccelerator { Key = Windows.System.VirtualKey.F, Modifiers = Windows.System.VirtualKeyModifiers.Control });
         row.Children.Add(searchButton);
+        row.Children.Add(BarButton(new FontIcon { Glyph = "\uE767", FontSize = 16 }, "Read aloud", () =>
+        {
+            ShowControls(false);
+            _ = web.CoreWebView2?.ExecuteScriptAsync("reader.readAloud()");
+            web.Focus(FocusState.Programmatic);
+        }));
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE8A4", FontSize = 16 }, "Bookmark page", () => _ = web.CoreWebView2?.ExecuteScriptAsync("reader.bookmark()")));
         row.Children.Add(BarButton(new FontIcon { Glyph = "\uE70B", FontSize = 16 }, "Notes and highlights", () =>
         {
@@ -1078,8 +1084,31 @@ public sealed class MainWindow : Window
         web.Focus(FocusState.Programmatic);
     }
 
+    // ---- Read aloud: the page picks the sentences; a system voice speaks them ----
+
+    private Speaker? speaker;
+
+    private Speaker Voice
+    {
+        get
+        {
+            if (speaker is not null) return speaker;
+            speaker = new Speaker();
+            speaker.Finished += id => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (webReady) _ = web.CoreWebView2.ExecuteScriptAsync("reader.spoken(" + System.Text.Json.JsonSerializer.Serialize(id) + ")");
+            });
+            speaker.Failed += note => DispatcherQueue.TryEnqueue(() =>
+            {
+                if (webReady) _ = web.CoreWebView2.ExecuteScriptAsync("reader.stopReading(" + System.Text.Json.JsonSerializer.Serialize(note) + ")");
+            });
+            return speaker;
+        }
+    }
+
     private void CloseBook()
     {
+        speaker?.Stop();
         ShowControls(false);
         ShowScreen(Screen.Library);
         if (webReady) web.CoreWebView2.Navigate("about:blank");
@@ -1318,7 +1347,8 @@ public sealed class MainWindow : Window
     }
 
     private sealed record Message(string type, int? page, int? pages, double? progression, string? dir, string? href,
-        int? spine, string? text, bool? open, bool? swapped, string? query = null, string? value = null, string? name = null, string? mime = null);
+        int? spine, string? text, bool? open, bool? swapped, string? query = null, string? value = null, string? name = null, string? mime = null,
+        string? lang = null, double? rate = null);
 
     // ---- Search in the book: the page draws the panel; the core searches ----
 
@@ -1434,6 +1464,13 @@ public sealed class MainWindow : Window
                 break;
             case "search":
                 if (m.query is { Length: > 0 and <= 200 } q) Search(q);
+                break;
+            case "speak":
+                if (m.text is { Length: > 0 and <= 5000 } sentence && m.value is { Length: > 0 } speakId)
+                    _ = Voice.SpeakAsync(sentence, speakId, m.lang ?? "", m.rate ?? 1);
+                break;
+            case "speakStop":
+                speaker?.Stop();
                 break;
             case "lookup":
                 if (m.text is { Length: > 0 and <= 200 } word) LookUp(word, null);

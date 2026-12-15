@@ -152,7 +152,7 @@ Newest first. Not legal advice.
 |---|---|---|---|
 | Synced data | Each device writes its kind ("iPhone", "Mac", "Windows PC", "Linux PC", "Android phone") to the person's own sync place (their folder or WebDAV server), so the others can list "Mac · active 2 h ago". Never the device's own name (which often holds a person's name), no model or serial number. The time shown is that of the newest synced change, already in the sync files. | DSGVO (data minimisation), CLAUDE.md §1 (sends data) | Fine: stays in the place the person chose for sync, as the positions do; nothing goes to us or third parties. **Owner to decide:** whether the privacy policy's sync section mentions it. |
 
-## 2026-12-15: Look up words; saving notes as files
+## 2026-12-15: Look up words, read aloud, saving notes as files
 
 | Area | Change | Rule | Decision |
 |---|---|---|---|
@@ -160,3 +160,4 @@ Newest first. Not legal advice.
 | Android hand-off | "Look Up in Another App…" sends the selected words to an app the person picks (`ACTION_PROCESS_TEXT` chooser); the manifest declares that query (package visibility). | DSGVO (data minimisation), CLAUDE.md §1 | Fine: only on the person's tap, only the selected words, to the app they pick. |
 | Export | Notes and highlights can be saved as Markdown, CSV or JSON where the person picks. CSV cells that start like a formula get a `'` so spreadsheets never run them. | CLAUDE.md §3 (security) | Fine: a local file the person asked for. |
 | Licences | `flate2` (MIT/Apache-2.0) is now used directly; it was already in the build through `zip`. | CLAUDE.md §5 (licences) | Fine. |
+| Read aloud | Reads the book's own text with a **system voice** on the device (Apple AVSpeech, Windows SpeechSynthesis, Android TextToSpeech, Linux Speech Dispatcher via its `spd-say` program). No cloud service, no voice model of ours; the controls say "System voice". Stops when the app leaves the screen. | CLAUDE.md §1 (AI: "generates voice"), EU AI Act Art. 50, §5 (LGPL) | **Owner decided (2026-12-15):** system voices only; Linux runs `spd-say` (separate program, nothing LGPL linked); Android reads only while the screen is on (no foreground-service permission). The voice reads the book as written: no generated content, so no AI-content label beyond "System voice". |

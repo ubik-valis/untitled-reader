@@ -12,6 +12,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -177,6 +179,70 @@ class ReaderActivity : Activity(), Sync.Listener {
         super.onPause()
         awake.removeCallbacks(sleepAgain)
         sleepAgain.run()
+        // Reading aloud is for while the book is on screen (no background service).
+        if (tts?.isSpeaking == true || pendingSpeech != null) {
+            pendingSpeech = null
+            tts?.stop()
+            if (::web.isInitialized) web.evaluateJavascript("reader.stopReading()", null)
+        }
+    }
+
+    // ---- Read aloud: a system voice (TextToSpeech, on the device) speaks the sentences the page picks ----
+
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var ttsLanguage: String? = null
+    private var pendingSpeech: (() -> Unit)? = null
+
+    private val spokenListener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) {}
+        override fun onDone(utteranceId: String?) {
+            val id = utteranceId ?: return
+            runOnUiThread { if (!isDestroyed) web.evaluateJavascript("reader.spoken(${JSONObject.quote(id)})", null) }
+        }
+        @Deprecated("Superseded by onError(String, Int)")
+        override fun onError(utteranceId: String?) {
+            runOnUiThread { stopReading(getString(R.string.voice_stopped)) }
+        }
+    }
+
+    private fun stopReading(note: String) {
+        if (!isDestroyed) web.evaluateJavascript("reader.stopReading(${JSONObject.quote(note)})", null)
+    }
+
+    private fun speak(text: String, id: String, lang: String, rate: Float) {
+        val go = {
+            tts?.let { t ->
+                if (lang.isNotBlank() && lang != ttsLanguage) {
+                    ttsLanguage = lang
+                    // Without a voice for the book's language the engine keeps its own.
+                    t.setLanguage(java.util.Locale.forLanguageTag(lang))
+                }
+                t.setSpeechRate(rate)
+                t.speak(text, TextToSpeech.QUEUE_FLUSH, null, id)
+            }
+            Unit
+        }
+        if (ttsReady) {
+            go()
+            return
+        }
+        pendingSpeech = go
+        if (tts != null) return
+        tts = TextToSpeech(this) { status ->
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                if (status == TextToSpeech.SUCCESS) {
+                    ttsReady = true
+                    tts?.setOnUtteranceProgressListener(spokenListener)
+                    pendingSpeech?.invoke()
+                } else {
+                    tts = null
+                    stopReading(getString(R.string.no_voice))
+                }
+                pendingSpeech = null
+            }
+        }
     }
 
     // ---- Dictionaries the person adds (Android has no system dictionary for apps) ----
@@ -269,6 +335,8 @@ class ReaderActivity : Activity(), Sync.Listener {
     override fun onDestroy() {
         Sync.removeListener(this)
         dictWorker.shutdown()
+        tts?.shutdown()
+        tts = null
         if (::web.isInitialized) web.destroy()
         // After any annotation call still queued for the book.
         if (::book.isInitialized) Sync.closeLater(book)
@@ -322,6 +390,10 @@ class ReaderActivity : Activity(), Sync.Listener {
                 showControls(false)
                 web.requestFocus()
                 web.evaluateJavascript("reader.search()", null)
+            }.apply { textSize = 15f })
+            addView(barButton(getString(R.string.listen), getString(R.string.read_aloud)) {
+                showControls(false)
+                web.evaluateJavascript("reader.readAloud()", null)
             }.apply { textSize = 15f })
             addView(barButton(getString(R.string.bookmark), getString(R.string.bookmark_page)) {
                 web.evaluateJavascript("reader.bookmark()", null)
@@ -529,6 +601,18 @@ class ReaderActivity : Activity(), Sync.Listener {
                 Sync.search(book, q) { answer ->
                     if (answer != null && !isDestroyed) web.evaluateJavascript("reader.searchResults($answer)", null)
                 }
+            }
+            "speak" -> {
+                val text = m.optString("text")
+                val id = m.optString("value")
+                if (text.isNotBlank() && text.length <= 5000 && id.isNotEmpty()) {
+                    keepAwake()
+                    speak(text, id, m.optString("lang"), m.optDouble("rate", 1.0).toFloat().coerceIn(0.5f, 3f))
+                }
+            }
+            "speakStop" -> {
+                pendingSpeech = null
+                tts?.stop()
             }
             "lookup" -> m.optString("text").takeIf { it.isNotBlank() && it.length <= 200 }?.let { lookUp(it, null) }
             "lookupElsewhere" -> m.optString("text").takeIf { it.isNotBlank() && it.length <= 200 }?.let { lookUpElsewhere(it) }

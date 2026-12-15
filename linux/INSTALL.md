@@ -6,6 +6,9 @@ Needs GTK 4, WebKitGTK 6.0 and libsecret (for the sync password) from your distr
 - Fedora 40 or later: `sudo dnf install gtk4 webkitgtk6.0 libsecret`
 - Arch Linux: `sudo pacman -S gtk4 webkitgtk-6.0 libsecret`
 
+Read aloud also needs Speech Dispatcher (`speech-dispatcher` on Debian, Ubuntu, Fedora and
+Arch); most desktops have it already. Without it, the app says so when you start reading aloud.
+
 Run it from this folder:
 
     ./bin/untitled-reader

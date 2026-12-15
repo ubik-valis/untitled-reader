@@ -262,3 +262,22 @@ body mark.r-c-orange, .r-ui .r-c-orange { background-color: rgba(255, 152, 0, 0.
 .r-def-text { white-space: pre-wrap; margin: 0; line-height: 1.45; }
 .r-lookup-report p { margin: 4px 0; }
 .r-lookup-failed { color: color-mix(in srgb, var(--r-fg, #1a1a1a) 75%, #b3261e); }
+
+/* Read aloud: the sentence being spoken, and the player at the bottom. */
+::highlight(reader-speaking) { background-color: color-mix(in srgb, var(--r-accent, #9a4722) 22%, transparent); color: inherit; }
+.r-aloud {
+  position: fixed;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 22px;
+  max-width: calc(100vw - 16px);
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.r-aloud-note { font-size: 13px; color: var(--r-quiet, #5a5045); padding: 0 4px; }
+@media (prefers-reduced-motion: no-preference) { .r-aloud { transition: opacity 0.15s; } }

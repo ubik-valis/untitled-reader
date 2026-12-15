@@ -8,6 +8,10 @@
 
     <!-- Look Up hands a word to an installed dictionary app when no dictionary was added here. -->
     <queries>
+        <!-- Read aloud binds the system's text-to-speech engine. -->
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT" />
             <data android:mimeType="text/plain" />

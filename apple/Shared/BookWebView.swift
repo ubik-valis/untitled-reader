@@ -48,6 +48,9 @@ struct PageMessage: Decodable {
     /// "save": the file's name and type (`text` holds its contents).
     var name: String?
     var mime: String?
+    /// "speak": the book's language and the speed (1 = usual).
+    var lang: String?
+    var rate: Double?
 }
 
 /// Receives script messages without the web view keeping its owner alive.

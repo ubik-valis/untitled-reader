@@ -8,6 +8,7 @@ mod appearance;
 mod library;
 mod look;
 mod message;
+mod speech;
 mod state;
 mod sync;
 mod update;
@@ -254,9 +255,11 @@ fn build(app: &gtk::Application) {
     let notes = button("accessories-text-editor-symbolic", "Notes and highlights");
     let bookmark = button("bookmark-new-symbolic", "Bookmark page");
     let find = button("edit-find-symbolic", "Search in book");
+    let aloud = button("audio-speakers-symbolic", "Read aloud");
     find.set_tooltip_text(Some("Search in book (Ctrl+F)"));
     let reader_end = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     reader_end.append(&find);
+    reader_end.append(&aloud);
     reader_end.append(&bookmark);
     reader_end.append(&notes);
     reader_end.append(&contents);
@@ -371,6 +374,11 @@ fn build(app: &gtk::Application) {
     });
     let s = shared.clone();
     bookmark.connect_clicked(move |_| run_js(&s, "reader.bookmark()"));
+    let s = shared.clone();
+    aloud.connect_clicked(move |_| {
+        s.0.web.grab_focus();
+        run_js(&s, "reader.readAloud()");
+    });
     let s = shared.clone();
     sync_button.connect_clicked(move |_| show_sync(&s));
     let s = shared.clone();
@@ -653,6 +661,7 @@ fn open_book(shared: &Shared, path: &Path) {
 }
 
 fn close_book(shared: &Shared) {
+    speech::stop();
     shared.0.web.load_uri("about:blank");
     {
         let mut r = shared.1.borrow_mut();
@@ -808,6 +817,24 @@ fn handle(shared: &Shared, m: Message, raw: &str) {
                 search(shared, q);
             }
         }
+        "speak" => {
+            if let (Some(text), Some(id)) = (m.text.filter(|t| !t.is_empty() && t.chars().count() <= 5000), m.value) {
+                if !speech::available() {
+                    let note = reader_core::json::quote("Read aloud needs Speech Dispatcher. Install the speech-dispatcher package.");
+                    run_js(shared, &format!("reader.stopReading({note})"));
+                } else {
+                    let s = shared.clone();
+                    speech::speak(&text, m.lang.as_deref().unwrap_or(""), m.rate.unwrap_or(1.0), move |ok| {
+                        if ok {
+                            run_js(&s, &format!("reader.spoken({})", reader_core::json::quote(&id)));
+                        } else {
+                            run_js(&s, &format!("reader.stopReading({})", reader_core::json::quote("The voice stopped.")));
+                        }
+                    });
+                }
+            }
+        }
+        "speakStop" => speech::stop(),
         "lookup" => {
             if let Some(word) = m.text.filter(|w| !w.is_empty() && w.chars().count() <= 200) {
                 look_up(shared, word, None);

@@ -93,6 +93,24 @@ final class ReaderModel {
     }
     func toggleBookmark() { webView.evaluateJavaScript("reader.bookmark()") }
     /// The page's text settings panel: size, font, spacing, margins, alignment, publisher styles.
+    /// Read aloud with a system voice; the page picks the sentences and the next one.
+    @ObservationIgnored private lazy var speaker: Speaker = {
+        let s = Speaker()
+        s.finished = { [weak self] id in
+            let quoted = (try? String(data: JSONEncoder().encode(id), encoding: .utf8)) ?? "\"\""
+            self?.webView.evaluateJavaScript("reader.spoken(\(quoted))")
+        }
+        return s
+    }()
+
+    func readAloud() { webView.evaluateJavaScript("reader.readAloud()") }
+
+    /// Leaving the book (or the app going to the background) stops the voice.
+    func stopReadingAloud() {
+        speaker.stop()
+        webView.evaluateJavaScript("reader.stopReading()")
+    }
+
     /// A file the notes panel asked to save; ReaderView shows the save dialog while it is set.
     var exportFile: ExportFile?
 
@@ -221,6 +239,13 @@ final class ReaderModel {
             if let v = m.value { settings.setTypography(v) }
         case "goto":
             if let s = m.spine { load(spine: s, fragment: "rp=\(m.progression ?? 0)") }
+        case "speak":
+            if let text = m.text, !text.isEmpty, text.count <= 5000, let id = m.value {
+                speaker.speak(text, id: id, language: m.lang ?? "", rate: min(3, max(0.5, m.rate ?? 1)))
+                keepAwake()
+            }
+        case "speakStop":
+            speaker.stop()
         case "lookup":
             if let words = m.text?.trimmingCharacters(in: .whitespacesAndNewlines), !words.isEmpty, words.count <= 64 {
                 lookUp(words)

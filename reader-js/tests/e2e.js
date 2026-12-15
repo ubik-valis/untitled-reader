@@ -230,6 +230,29 @@
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     ok(!document.querySelector('.r-panel-lookup'), 'Escape closes the dictionary');
 
+    // Read aloud: sentences in order, note markers left out, the sentence marked.
+    window.getSelection().removeAllRanges();
+    window.reader.goTo(0);
+    msgs.length = 0;
+    window.reader.readAloud();
+    var sp1 = last('speak');
+    ok(sp1 && sp1.text === 'Chapter One' && sp1.value, 'read aloud starts at the top of the page shown', JSON.stringify(sp1));
+    ok(document.querySelector('.r-aloud'), 'the read-aloud controls appear');
+    ok(!window.CSS || !CSS.highlights || CSS.highlights.has('reader-speaking'), 'the sentence being read is marked');
+    window.reader.spoken(sp1 && sp1.value);
+    var sp2 = last('speak');
+    ok(sp2 && sp2.text === 'It was white.', 'a footnote marker is not read', JSON.stringify(sp2));
+    window.reader.spoken(sp2 && sp2.value);
+    ok(last('speak').text === 'So said the keeper.', 'nor a superscript note number', last('speak').text);
+    window.reader.spoken('stale');
+    ok(last('speak').text === 'So said the keeper.', 'an old answer from the voice changes nothing');
+    msgs.length = 0;
+    window.reader.readAloud();
+    ok(last('speakStop') && /Play/.test(document.querySelector('.r-aloud').textContent), 'Read Aloud again pauses');
+    var stopB = document.querySelector('.r-aloud [aria-label="Stop reading aloud"]');
+    if (stopB) stopB.click();
+    ok(!document.querySelector('.r-aloud') && (!window.CSS || !CSS.highlights || !CSS.highlights.has('reader-speaking')), 'stop removes the controls and the mark');
+
     // Notes list.
     window.reader.notebook();
     var list = document.querySelector('.r-panel-list');
@@ -410,6 +433,24 @@
     ok(/ch1\.xhtml$/.test(location.pathname) && st2.page === st2.pages - 1, 'turning back returns to chapter one\'s last page', location.pathname + ' ' + JSON.stringify(st2));
     ok(document.getElementById('hl') && !document.getElementById('top'), 'chapter one\'s text is back');
 
+    // Read aloud goes on into the next chapter, and the page follows the voice.
+    window.reader.goTo(0.97);
+    await wait(100);
+    window.reader.readAloud();
+    var guard = 0, crossed = false;
+    while (guard++ < 400) {
+      var cur = last('speak');
+      if (/ch2\.xhtml$/.test(location.pathname) && cur && cur.text === 'Chapter Two') { crossed = true; break; }
+      window.reader.spoken(cur && cur.value);
+    }
+    ok(crossed, 'reading aloud goes on into the next chapter', location.pathname + ' ' + JSON.stringify(last('speak')));
+    ok(state().page === 0, 'showing the sentence being read', JSON.stringify(state()));
+    var stop2 = document.querySelector('.r-aloud [aria-label="Stop reading aloud"]');
+    if (stop2) stop2.click();
+    await wait(400);
+    window.reader.prev();
+    ok(/ch1\.xhtml$/.test(location.pathname), 'back in chapter one', location.pathname);
+
     // Publisher styles off stay off when the next chapter comes in, and its own sheet too.
     await fetch('/__test/settings', { method: 'POST', body: 'publisher=0' });
     window.reader.restyle();
@@ -424,6 +465,13 @@
     window.reader.restyle();
     await until(function () { return getComputedStyle(p1()).textIndent !== '0px'; }, 3000);
     ok(getComputedStyle(p1()).textIndent !== '0px', "and come back on there");
+
+    // At the end of the book, reading aloud stops and says so.
+    window.reader.goTo(0.99);
+    await wait(100);
+    window.reader.readAloud();
+    for (var g = 0; g < 100 && !/End of the book/.test((document.querySelector('.r-aloud') || {}).textContent || ''); g++) window.reader.spoken(last('speak') && last('speak').value);
+    ok(/End of the book/.test((document.querySelector('.r-aloud') || {}).textContent || ''), 'the end of the book stops reading aloud and says so');
   }
 
   function finish() {

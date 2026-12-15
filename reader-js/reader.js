@@ -267,6 +267,7 @@
     var hit = pendingHit();
     show(hit >= 0 ? hit : target(location.hash), 'ready');
     arrived();
+    aloudArrived();
     // Pictures and fonts that arrive later change the number of pages; follow them, keeping
     // the place. (The body's own size doesn't change when columns are added, so watching it is
     // not enough.) All of these are events: nothing runs while nothing happens.
@@ -393,6 +394,7 @@
     measure();
     post({ type: 'boundary', dir: dir, swapped: true });
     show(dir === 'next' ? 0 : pages - 1, 'ready');
+    aloudArrived();
     if (!touch) animateTurn(dir === 'next' ? 1 : -1);
     prefetch('next');
     prefetch('prev');
@@ -932,6 +934,14 @@
     var words = a ? a.quote : (s ? bodyText().slice(s.start, s.end) : '');
     words = (words || '').replace(/\s+/g, ' ').trim();
     if (words && words.length <= 64 && words.split(' ').length <= 4) {
+      if (!a) {
+        bar.appendChild(button('Read from Here', 'r-btn', function () {
+          aloud.list = sentences();
+          var from = firstSentence(aloud.list);
+          hideBar();
+          speakAt(from);
+        }, 'Read aloud from here'));
+      }
       bar.appendChild(button('Look Up', 'r-btn', function () {
         hideBar();
         lookingUp = words;
@@ -1539,6 +1549,232 @@
     if (first) first.focus();
   }
 
+  // ---- Read aloud: the page picks the sentences (skipping note markers), highlights the one
+  // being spoken and keeps it on screen; the app speaks each with a system voice and answers
+  // reader.spoken(id). At a chapter's end it goes on in the next chapter. ----
+
+  var READ_KEY = 'reader-aloud:' + (bookMeta ? bookMeta.getAttribute('content') : '');
+  var RATES = [1, 1.25, 1.5, 2, 0.75];
+  var aloud = { on: false, playing: false, list: null, at: 0, seq: 0, rate: 1, bar: null, note: '' };
+  try { aloud.rate = RATES.indexOf(parseFloat(localStorage.getItem('reader-rate'))) >= 0 ? parseFloat(localStorage.getItem('reader-rate')) : 1; } catch (e) { /* 1x */ }
+
+  var BLOCK = /^(p|div|li|h[1-6]|blockquote|td|th|dd|dt|figcaption|pre|section|article|header|footer|body|table|tr|ul|ol|dl|figure|main|nav)$/;
+
+  // Left out of reading: the reader's own pieces, note markers, notes themselves, ruby readings.
+  function silent(n) {
+    for (var e = n.parentNode; e && e !== document.body; e = e.parentNode) {
+      if (e.nodeType !== 1) continue;
+      var name = e.localName;
+      if (name === 'script' || name === 'style' || name === 'rt' || name === 'rp' || name === 'noscript' || e.hasAttribute('data-r-ui') || e.hidden) return true;
+      if (name === 'a' && noteRef(e)) return true;
+      if (/(^|\s)(doc-)?(footnote|endnote|rearnote|note|footnotes|endnotes|rearnotes)(\s|$)/.test(epubType(e)) && /^(aside|section|div|li|ol|p)$/.test(name)) return true;
+    }
+    return false;
+  }
+
+  function blockOf(n) {
+    for (var e = n.parentNode; e; e = e.parentNode) if (e.nodeType === 1 && BLOCK.test(e.localName)) return e;
+    return document.body;
+  }
+
+  // The chapter's sentences: [{text, sn, so, en, eo}] (start and end text node and offset).
+  function sentences() {
+    var out = [];
+    if (!document.body) return out;
+    var lang = root.getAttribute('lang') || root.getAttribute('xml:lang') || document.body.getAttribute('lang') || undefined;
+    var seg = null;
+    try { if (window.Intl && Intl.Segmenter) seg = new Intl.Segmenter(lang, { granularity: 'sentence' }); } catch (e) { seg = null; }
+    var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    var runs = [], text = '', blk = null;
+    var flush = function () {
+      if (!runs.length) return;
+      var parts = [];
+      if (seg) {
+        var it = seg.segment(text)[Symbol.iterator]();
+        for (var r = it.next(); !r.done; r = it.next()) parts.push([r.value.index, r.value.index + r.value.segment.length]);
+      } else {
+        var re = /[^.!?…]+(?:[.!?…]+["'”’)\]]*|$)\s*/g, m;
+        while ((m = re.exec(text)) && m[0].length) parts.push([m.index, m.index + m[0].length]);
+      }
+      parts.forEach(function (pp) {
+        var a = pp[0], b = pp[1];
+        while (a < b && /\s/.test(text.charAt(a))) a++;
+        while (b > a && /\s/.test(text.charAt(b - 1))) b--;
+        if (b <= a || !/[\p{L}\p{N}]/u.test(text.slice(a, b))) return;
+        var at = function (off, end) {
+          for (var i = 0; i < runs.length; i++) {
+            var r = runs[i];
+            if (off < r.start + r.node.data.length || (end && off === r.start + r.node.data.length)) return [r.node, off - r.start];
+          }
+          var l = runs[runs.length - 1];
+          return [l.node, l.node.data.length];
+        };
+        var s0 = at(a, false), e0 = at(b, true);
+        out.push({ text: text.slice(a, b).replace(/\s+/g, ' '), sn: s0[0], so: s0[1], en: e0[0], eo: e0[1] });
+      });
+      runs = [];
+      text = '';
+    };
+    for (var n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (!n.data || silent(n)) continue;
+      var b = blockOf(n);
+      if (b !== blk) { flush(); blk = b; }
+      runs.push({ node: n, start: text.length });
+      text += n.data;
+    }
+    flush();
+    return out;
+  }
+
+  function sentenceRange(s) {
+    try {
+      var r = document.createRange();
+      r.setStart(s.sn, s.so);
+      r.setEnd(s.en, s.eo);
+      return r;
+    } catch (e) { return null; }
+  }
+
+  // Where to start: the selection, else the first sentence on the page shown.
+  function firstSentence(list) {
+    var sel = window.getSelection();
+    if (sel && !sel.isCollapsed && sel.rangeCount) {
+      var sr = sel.getRangeAt(0);
+      for (var i = 0; i < list.length; i++) {
+        var r = sentenceRange(list[i]);
+        if (r && r.compareBoundaryPoints(Range.START_TO_END, sr) > 0) return i;
+      }
+    }
+    for (var j = 0; j < list.length; j++) {
+      var rr = sentenceRange(list[j]);
+      var rects = rr ? rr.getClientRects() : [];
+      if (rects.length && pageOfRect(rects[rects.length - 1]) >= page) return j;
+    }
+    return 0;
+  }
+
+  function aloudBar() {
+    if (aloud.bar) return aloud.bar;
+    var b = el('div', 'r-ui r-aloud');
+    b.setAttribute('data-r-ui', '');
+    b.setAttribute('role', 'toolbar');
+    b.setAttribute('aria-label', 'Read aloud');
+    b.addEventListener('mousedown', function (e) { e.preventDefault(); });
+    root.appendChild(b);
+    aloud.bar = b;
+    return b;
+  }
+
+  function fillAloud() {
+    var b = aloudBar();
+    b.textContent = '';
+    b.appendChild(button('⏮', 'r-btn', function () { if (aloud.list) speakAt(Math.max(0, aloud.at - 1)); }, 'Previous sentence'));
+    var play = button(aloud.playing ? 'Pause' : 'Play', 'r-btn r-primary', function () { aloud.playing ? pauseAloud() : speakAt(aloud.at); }, aloud.playing ? 'Pause reading aloud' : 'Go on reading aloud');
+    b.appendChild(play);
+    b.appendChild(button('⏭', 'r-btn', function () { if (aloud.list) speakAt(Math.min(aloud.list.length - 1, aloud.at + 1)); }, 'Next sentence'));
+    b.appendChild(button(String(aloud.rate) + '×', 'r-btn', function () {
+      aloud.rate = RATES[(RATES.indexOf(aloud.rate) + 1) % RATES.length];
+      try { localStorage.setItem('reader-rate', String(aloud.rate)); } catch (e) { /* this session only */ }
+      if (aloud.playing) speakAt(aloud.at); else fillAloud();
+    }, 'Speed ' + aloud.rate + ' times; change'));
+    var label = el('span', 'r-aloud-note', aloud.note || 'System voice');
+    label.setAttribute('role', 'status');
+    b.appendChild(label);
+    b.appendChild(button('✕', 'r-btn', stopAloud, 'Stop reading aloud'));
+    b.style.display = 'flex';
+  }
+
+  function markSpoken(r) {
+    try {
+      if (!window.CSS || !CSS.highlights || !window.Highlight) return;
+      if (r) CSS.highlights.set('reader-speaking', new Highlight(r)); else CSS.highlights.delete('reader-speaking');
+    } catch (e) { /* no mark; the voice goes on */ }
+  }
+
+  function speakAt(i) {
+    if (!aloud.list) aloud.list = sentences();
+    if (!aloud.list.length) { aloud.note = 'Nothing to read on this page.'; aloud.playing = false; fillAloud(); return; }
+    aloud.on = true;
+    aloud.playing = true;
+    aloud.note = '';
+    aloud.at = Math.max(0, Math.min(aloud.list.length - 1, i));
+    var s = aloud.list[aloud.at];
+    var r = sentenceRange(s);
+    markSpoken(r);
+    // The page follows the voice.
+    var rects = r ? r.getClientRects() : [];
+    if (rects.length) {
+      var pg = pageOfRect(rects[0]);
+      if (pg !== page) show(pg);
+    }
+    aloud.seq++;
+    var lang = root.getAttribute('lang') || root.getAttribute('xml:lang') || '';
+    post({ type: 'speak', text: s.text, value: String(aloud.seq), lang: lang, rate: aloud.rate });
+    fillAloud();
+  }
+
+  function pauseAloud() {
+    aloud.playing = false;
+    aloud.seq++;
+    post({ type: 'speakStop' });
+    fillAloud();
+  }
+
+  function stopAloud() {
+    aloud.on = false;
+    aloud.playing = false;
+    aloud.seq++;
+    aloud.list = null;
+    post({ type: 'speakStop' });
+    markSpoken(null);
+    try { sessionStorage.removeItem(READ_KEY); } catch (e) { /* none kept */ }
+    if (aloud.bar) { aloud.bar.remove(); aloud.bar = null; }
+  }
+
+  // The app finished speaking sentence `id`: on to the next, or the next chapter.
+  function spoken(id) {
+    if (!aloud.playing || String(id) !== String(aloud.seq) || !aloud.list) return;
+    if (aloud.at + 1 < aloud.list.length) { speakAt(aloud.at + 1); return; }
+    if (!neighbour('next')) {
+      aloud.playing = false;
+      aloud.note = 'End of the book.';
+      markSpoken(null);
+      fillAloud();
+      return;
+    }
+    try { sessionStorage.setItem(READ_KEY, JSON.stringify({ until: Date.now() + 30000 })); } catch (e) { /* stops at the chapter end */ }
+    aloud.list = null;
+    markSpoken(null);
+    if (!swap('next')) post({ type: 'boundary', dir: 'next' });
+  }
+
+  // A new chapter is shown: go on reading if reading aloud ran into it.
+  function aloudArrived() {
+    var saved = null;
+    try { saved = JSON.parse(sessionStorage.getItem(READ_KEY) || 'null'); sessionStorage.removeItem(READ_KEY); } catch (e) { saved = null; }
+    aloud.list = null;
+    if (saved && Date.now() < saved.until) { speakAt(0); return; }
+    if (aloud.on) { aloud.playing = false; markSpoken(null); fillAloud(); }
+  }
+
+  // The app's Read Aloud button: start (from the selection or this page), or pause and go on.
+  function readAloud() {
+    if (aloud.playing) { pauseAloud(); return; }
+    if (aloud.on && aloud.list) { speakAt(aloud.at); return; }
+    aloud.list = sentences();
+    hideBar();
+    speakAt(firstSentence(aloud.list));
+  }
+
+  // The app stopped the voice (it left the screen) or has none.
+  function stopReading(note) {
+    if (!aloud.on) return;
+    aloud.playing = false;
+    aloud.seq++;
+    if (note) aloud.note = String(note);
+    fillAloud();
+  }
+
   window.reader = {
     next: next,
     prev: prev,
@@ -1549,6 +1785,9 @@
     search: search,
     searchResults: searchResults,
     lookupResults: lookupResults,
+    readAloud: readAloud,
+    spoken: spoken,
+    stopReading: stopReading,
     typography: typography,
     textSize: textSize,
     annotations: annotations,
