@@ -4,7 +4,6 @@
 
 use std::cell::{Cell, RefCell};
 
-use gtk::prelude::*;
 use gtk::{gio, glib};
 
 thread_local! {
